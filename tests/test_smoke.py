@@ -61,21 +61,7 @@ def test_mongodb_server_info():
 
 
 # --------------------------------------------------------------------------- Spark
-@pytest.fixture(scope="module")
-def spark():
-    from pyspark.sql import SparkSession
-
-    session = (
-        SparkSession.builder.master("local[2]")
-        .appName("cfpb-smoke-test")
-        .config("spark.ui.enabled", "false")
-        .config("spark.sql.shuffle.partitions", "2")
-        .getOrCreate()
-    )
-    yield session
-    session.stop()
-
-
+# (the `spark` fixture lives in tests/conftest.py)
 def test_sample_header_matches_schema():
     from processing.schema import RAW_COLUMNS
 
