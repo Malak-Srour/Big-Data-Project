@@ -45,6 +45,16 @@ claim anything about company quality or the true size of a problem. In particula
 - States are compared per 100,000 residents (M6), not only by raw counts, which mostly
   reflect population.
 
+### Questions the data cannot answer fairly, and the wording we use instead
+
+| Unfair question | Why the data cannot answer it | Wording we use |
+|---|---|---|
+| "Which debt collectors are the worst?" | Counts grow with company size and market share; complaints are not verified. | Not asked. Company counts only as "number of published complaints". |
+| "Which state has the biggest debt collection problem?" | Raw counts mostly reflect population; filing a complaint is voluntary. | Q4: complaint volume **per 100,000 residents**, described as complaint *rates*, not problem size. |
+| "Do companies treat consumers fairly?" | We only see the response category the company reported, not what really happened. | Q6/Q8: "how complaints were **closed**, as reported by the company". |
+| "Are complaints increasing?" (up to today) | The latest months are incomplete (late responses and publication). | Q2/Q7 stop at month M − 2 (metrics.md R3). |
+| "How did the issue mix change since 2012?" | The CFPB changed the debt collection categories in April 2017. | Window starts May 2017 (metrics.md R2). |
+
 ## Out of scope
 Streaming, machine learning, NLP on narratives, causal claims about company behaviour,
 the `consumer_disputed` field (discontinued by the CFPB in April 2017, so `N/A` for our window).
