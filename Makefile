@@ -5,11 +5,14 @@ COMPOSE ?= docker compose
 PIPELINE := $(COMPOSE) exec -T pipeline
 
 # Optional: path (inside the container, i.e. relative to the repo root) to a local
-# copy of complaints.csv.zip for `make sample`, e.g. `make sample ZIP=data/complaints.csv.zip`
+# copy of complaints.csv.zip, e.g. `make sample ZIP=data/complaints.csv.zip`
 ZIP ?=
+# Optional first day for `make collect`, e.g. `make collect SINCE=2025-11-01`
+SINCE ?=
 
 .DEFAULT_GOAL := help
-.PHONY: help env-check up down reset logs test sample shell ps
+.PHONY: help env-check up down reset logs test test-unit sample shell ps \
+        ingest collect process process-sample pipeline
 
 help: ## Show this help
 	@echo "Available commands:"
@@ -38,8 +41,26 @@ ps: ## Show service status and health
 test: ## Run the test suite inside the pipeline container
 	$(PIPELINE) pytest -v tests
 
+test-unit: ## Run only the fast unit tests (no MinIO/MongoDB needed)
+	$(PIPELINE) pytest -v tests --ignore=tests/test_smoke.py
+
 sample: ## Rebuild tests/sample/sample.csv (5,000 Debt collection rows) from the CFPB ZIP
 	$(PIPELINE) python ingestion/make_sample.py $(ZIP)
+
+ingest: ## Historical load: full ZIP -> MinIO raw/historical/ (ZIP=data/complaints.csv.zip or download)
+	$(PIPELINE) python -m ingestion.historical_load $(ZIP)
+
+collect: ## Incremental API collection -> raw/api/ (from the high-water mark, or SINCE=YYYY-MM-DD)
+	$(PIPELINE) python -m ingestion.api_collector $(if $(SINCE),--since $(SINCE))
+
+process: ## Spark job: raw -> curated + quarantine + quality report (MinIO)
+	$(PIPELINE) python -m processing.spark_job
+
+process-sample: ## Spark job on tests/sample/sample.csv -> MinIO curated (dev run)
+	$(PIPELINE) python -m processing.spark_job --sample --no-api
+
+pipeline: ## Run the whole daily batch once now: collect -> process -> load
+	$(PIPELINE) python -m ingestion.scheduler --once
 
 shell: ## Open a bash shell in the pipeline container
 	$(COMPOSE) exec pipeline bash

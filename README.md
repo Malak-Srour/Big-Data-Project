@@ -111,11 +111,12 @@ MongoDB from the host (e.g. Compass): `mongodb://<user>:<password>@localhost:270
 the **only** CSV allowed in git; the full dataset must never be committed (`data/`, `*.zip`
 and `*.csv` are git-ignored).
 
-> ⚠️ **The committed sample is currently SYNTHETIC.** The CFPB download returned HTTP 403 in
-> the environment where the repo was set up, so `ingestion/make_synthetic_sample.py` produced
-> it: exact CFPB columns and category values, but fictitious companies and invented
-> frequencies. Regenerate it from real data with `make sample` (or download the ZIP in a
-> browser to `data/` and run `make sample ZIP=data/complaints.csv.zip`).
+The sample holds **real CFPB data**: the first 5,000 Debt collection rows of the bulk file
+downloaded on 2026-11-21 (received 2023-06-23 to 2026-11-20). It is the newest complaints
+only, so use it to build and test, not for analytical conclusions; those come from the full
+curated dataset. Rebuild it with `make sample ZIP=data/complaints.csv.zip` (ZIP downloaded in
+a browser) or `make sample` (streams from CFPB). Offline fallback:
+`ingestion/make_synthetic_sample.py` (fictitious companies).
 
 ## Folder guide
 
