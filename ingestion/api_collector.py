@@ -2,53 +2,202 @@
 
 Owner: Malak (data acquisition lead).
 
-API docs:        https://cfpb.github.io/api/ccdb/api.html
-Field reference: https://cfpb.github.io/api/ccdb/fields.html
+API docs:  https://cfpb.github.io/api/ccdb/api.html
+Spec:      https://raw.githubusercontent.com/cfpb/ccdb5-api/main/swagger-config.yaml
 
-Planned behaviour (NOT implemented yet):
-    1. Read the high-water mark from  state/high_water_mark.json  (last "date_received" loaded).
-    2. Query the API for product="Debt collection" and date_received_min = high-water mark
-       (re-read an overlap window of a few days: complaints can be published late).
-    3. Page through results (size / frm or search_after), with retries + backoff on 429/5xx.
-    4. Save every response page unchanged as JSON to
-           raw/api/ingest_date=YYYY-MM-DD/run_id=<id>/page_<n>.json
-    5. Write a run log (start, end, pages, records, errors) to state/run_logs/.
-    6. Advance the high-water mark ONLY if the run succeeded.
+How a run works:
+    1. Read the high-water mark (state/high_water_mark.json): the latest
+       "date_received" already in the raw layer. On the very first run without a
+       mark, pass --since YYYY-MM-DD.
+    2. Re-read an OVERLAP window (default 3 days before the mark): complaints are
+       published with delays, so the last days are often incomplete. Duplicates
+       this creates are removed by the Spark job (dedupe on complaint_id).
+    3. Query one day at a time (date_received_min inclusive, date_received_max
+       exclusive), 100 records per page (API maximum), using `frm` offsets.
+       One day of Debt collection complaints stays far below the API's
+       10,000-result window; if a day ever exceeds it, the run says so in the log.
+    4. Save every response page UNCHANGED (exact bytes) to
+           raw/api/ingest_date=YYYY-MM-DD/run_id=<id>/page_00001.json
+    5. Retry 429 / 5xx / network errors with exponential backoff (honours Retry-After).
+       Other errors (e.g. 403) stop the run at once.
+    6. Write a run log; advance the high-water mark ONLY if the whole run succeeded.
 
-Scheduling: batch only (no streaming). Planned options - a cron entry / loop in the
-pipeline container, or `make collect` run daily. Overlap + deduplication on
-"Complaint ID" in Spark makes re-runs safe (idempotent).
+Batch only (no streaming): scheduled once a day by ingestion/scheduler.py.
+
+Usage (inside the pipeline container):
+    python -m ingestion.api_collector                     # continue from the high-water mark
+    python -m ingestion.api_collector --since 2025-11-01  # first run / backfill
+    python -m ingestion.api_collector --since 2025-11-01 --until 2025-11-08
 """
 
 from __future__ import annotations
 
+import argparse
+import json
 import os
+import sys
+import time
+from datetime import date, timedelta
+from typing import Callable
+
+import requests
+
+from ingestion.common import minio_client
+from ingestion.common.state import RunLog, advance_high_water_mark, read_high_water_mark, utc_now
 
 API_URL = os.getenv(
     "CFPB_API_URL",
     "https://www.consumerfinance.gov/data-research/consumer-complaints/search/api/v1/",
 )
 PRODUCT = os.getenv("CFPB_PRODUCT", "Debt collection")
+PAGE_SIZE = 100            # API maximum (spec: size <= 100)
+RESULT_WINDOW = 10_000     # OpenSearch default max_result_window
+OVERLAP_DAYS = int(os.getenv("CFPB_API_OVERLAP_DAYS", "3"))
+USER_AGENT = "cfpb-debt-collection-student-project/0.1 (university coursework)"
+RETRY_STATUSES = {429, 500, 502, 503, 504}
 
 
-def read_high_water_mark() -> str | None:
-    """TODO: return the last loaded date (ISO string) from state/, or None on first run."""
-    raise NotImplementedError
+class CollectorError(RuntimeError):
+    pass
 
 
-def fetch_page(params: dict) -> dict:
-    """TODO: GET one page from the API with timeout, retries and backoff."""
-    raise NotImplementedError
+# --------------------------------------------------------------------------- HTTP
+def fetch_page(
+    session: requests.Session,
+    params: dict,
+    max_attempts: int = 5,
+    backoff_s: float = 2.0,
+    sleep: Callable[[float], None] = time.sleep,
+) -> requests.Response:
+    """GET one page with timeout, retries and exponential backoff."""
+    for attempt in range(1, max_attempts + 1):
+        try:
+            response = session.get(API_URL, params=params, timeout=60, headers={"User-Agent": USER_AGENT})
+        except requests.RequestException as exc:  # network error: retry
+            error = f"{type(exc).__name__}: {exc}"
+        else:
+            if response.status_code == 200:
+                return response
+            if response.status_code not in RETRY_STATUSES:
+                raise CollectorError(
+                    f"API returned HTTP {response.status_code} for {params} (not retried). "
+                    "403 usually means the CFPB server blocks requests from this network."
+                )
+            error = f"HTTP {response.status_code}"
+            retry_after = response.headers.get("Retry-After", "")
+            if retry_after.isdigit():
+                sleep(float(retry_after))
+                continue
+        if attempt == max_attempts:
+            raise CollectorError(f"giving up after {max_attempts} attempts: {error}")
+        wait = backoff_s * 2 ** (attempt - 1)
+        print(f"  {error}; retry {attempt}/{max_attempts - 1} in {wait:.0f}s")
+        sleep(wait)
+    raise AssertionError("unreachable")
 
 
-def collect(since: str | None) -> dict:
-    """TODO: page through all results since `since`, store each page in raw/api/, return stats."""
-    raise NotImplementedError
+def day_params(day: date, frm: int, product: str = PRODUCT) -> dict:
+    return {
+        "product": product,
+        "date_received_min": day.isoformat(),                       # inclusive
+        "date_received_max": (day + timedelta(days=1)).isoformat(),  # exclusive
+        "size": PAGE_SIZE,
+        "frm": frm,
+        "sort": "created_date_asc",
+        "no_aggs": "true",
+        "no_highlight": "true",
+    }
 
 
-def main() -> int:
-    """TODO: high-water mark -> collect -> run log -> advance high-water mark."""
-    raise NotImplementedError("api_collector is not implemented yet (see Roadmap)")
+# --------------------------------------------------------------------------- collection
+def collect(
+    client,
+    start: date,
+    end: date,
+    run_id: str,
+    session: requests.Session | None = None,
+    pause_s: float = 0.5,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict:
+    """Collect every page for days in [start, end). Returns run statistics."""
+    session = session or requests.Session()
+    prefix = f"raw/api/ingest_date={utc_now().date().isoformat()}/run_id={run_id}/"
+    stats = {"start": start.isoformat(), "end_exclusive": end.isoformat(), "days": 0, "pages": 0,
+             "records": 0, "max_date_received": None, "truncated_days": [], "prefix": prefix}
+
+    day = start
+    while day < end:
+        frm = 0
+        while True:
+            response = fetch_page(session, day_params(day, frm), sleep=sleep)
+            payload = response.json()
+            hits = payload.get("hits", {}).get("hits", [])
+            total = payload.get("hits", {}).get("total", {})
+            total = total.get("value", 0) if isinstance(total, dict) else int(total or 0)
+
+            if hits:  # store unchanged; empty pages are not stored
+                stats["pages"] += 1
+                minio_client.upload_bytes(
+                    client, response.content, f"{prefix}page_{stats['pages']:05d}.json",
+                    content_type="application/json",
+                )
+                stats["records"] += len(hits)
+                for hit in hits:
+                    d = (hit.get("_source", {}).get("date_received") or "")[:10]
+                    if d and (stats["max_date_received"] is None or d > stats["max_date_received"]):
+                        stats["max_date_received"] = d
+
+            frm += PAGE_SIZE
+            if len(hits) < PAGE_SIZE or frm >= min(total, RESULT_WINDOW):
+                if total > RESULT_WINDOW:
+                    stats["truncated_days"].append(day.isoformat())
+                break
+            sleep(pause_s)  # be polite to a public API
+        stats["days"] += 1
+        print(f"  {day}: {total} complaints")
+        day += timedelta(days=1)
+    return stats
+
+
+def resolve_window(client, since: date | None, until: date | None) -> tuple[date, date]:
+    """[start, end) to collect: explicit --since, else high-water mark minus overlap."""
+    end = until or (utc_now().date() + timedelta(days=1))  # include today
+    if since:
+        return since, end
+    mark = read_high_water_mark(client)
+    if mark is None:
+        raise CollectorError("No high-water mark yet: run historical_load first, or pass --since YYYY-MM-DD.")
+    return mark - timedelta(days=OVERLAP_DAYS), end
+
+
+def run(since: date | None = None, until: date | None = None, client=None, session=None,
+        sleep: Callable[[float], None] = time.sleep) -> dict:
+    client = client or minio_client.get_client()
+    with RunLog(client, step="api_collector") as log:
+        start, end = resolve_window(client, since, until)
+        print(f"[api_collector] collecting {PRODUCT!r} from {start} to {end} (exclusive)")
+        stats = collect(client, start, end, log.run_id, session=session, sleep=sleep)
+        log.details.update(stats)
+        # Reached only if every page succeeded: now it's safe to advance the mark.
+        if stats["max_date_received"]:
+            log.details["high_water_mark_advanced"] = advance_high_water_mark(
+                client, date.fromisoformat(stats["max_date_received"]), "api", log.run_id
+            )
+        return log.details
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Incremental CFPB API collector -> cfpb/raw/api/.")
+    parser.add_argument("--since", type=date.fromisoformat, help="first day to collect (YYYY-MM-DD)")
+    parser.add_argument("--until", type=date.fromisoformat, help="stop before this day (exclusive)")
+    args = parser.parse_args(argv)
+    try:
+        details = run(args.since, args.until)
+    except CollectorError as exc:
+        print(f"[api_collector] FAILED: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps({k: details[k] for k in ("days", "pages", "records", "max_date_received")}))
+    return 0
 
 
 if __name__ == "__main__":

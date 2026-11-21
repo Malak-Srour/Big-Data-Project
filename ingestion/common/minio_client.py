@@ -72,14 +72,35 @@ def upload_file(
     object_name: str,
     bucket: str | None = None,
     content_type: str = "application/octet-stream",
+    metadata: dict | None = None,
 ) -> str:
     """Upload a local file (streamed, multipart for large files).
 
-    Returns the full object path ``bucket/object_name``.
+    ``metadata`` is stored as S3 user metadata (e.g. ``{"sha256": "..."}``) and can be
+    read back with ``object_metadata``. Returns the full object path ``bucket/object_name``.
     """
     bucket = ensure_bucket(client, bucket)
-    client.fput_object(bucket, object_name, str(local_path), content_type=content_type)
+    client.fput_object(
+        bucket, object_name, str(local_path), content_type=content_type, metadata=metadata
+    )
     return f"{bucket}/{object_name}"
+
+
+def object_metadata(client: Minio, object_name: str, bucket: str | None = None) -> dict:
+    """User metadata of an object, with lower-case keys and without the ``x-amz-meta-`` prefix."""
+    stat = client.stat_object(bucket or bucket_name(), object_name)
+    prefix = "x-amz-meta-"
+    return {
+        k.lower()[len(prefix):]: v
+        for k, v in (stat.metadata or {}).items()
+        if k.lower().startswith(prefix)
+    }
+
+
+def download_file(client: Minio, object_name: str, local_path: str | Path, bucket: str | None = None) -> Path:
+    """Download an object to a local file (streamed). Returns the local path."""
+    client.fget_object(bucket or bucket_name(), object_name, str(local_path))
+    return Path(local_path)
 
 
 def upload_bytes(
