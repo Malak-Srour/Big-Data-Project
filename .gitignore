@@ -1,0 +1,57 @@
+# ---------------------------------------------------------------------------
+# Secrets: never commit real credentials. Only config/.env.example is tracked.
+# ---------------------------------------------------------------------------
+.env
+*.env
+!config/.env.example
+
+# ---------------------------------------------------------------------------
+# Data: the full CFPB dataset must NEVER be committed.
+# The only CSV allowed in git is the small development sample in tests/sample/.
+# ---------------------------------------------------------------------------
+data/
+*.zip
+*.csv
+!tests/sample/*.csv
+*.parquet
+
+# Docker volume folders (if bind-mounted locally instead of named volumes)
+volumes/
+minio-data/
+mongo-data/
+.docker-data/
+
+# ---------------------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# ---------------------------------------------------------------------------
+# Spark / Hive artefacts
+# ---------------------------------------------------------------------------
+spark-warehouse/
+metastore_db/
+derby.log
+spark-events/
+
+# ---------------------------------------------------------------------------
+# Editors / OS
+# ---------------------------------------------------------------------------
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

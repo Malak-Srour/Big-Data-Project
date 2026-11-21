@@ -1,0 +1,5 @@
+# Dashboard image: Streamlit front-end reading from MongoDB. All versions pinned.
+streamlit==1.66.1
+pymongo==4.17.0
+pandas==2.2.3
+numpy==1.26.4

@@ -1,0 +1,10 @@
+# Pipeline image: ingestion, Spark processing, MongoDB loading, tests.
+# All versions pinned. PySpark 3.5.x requires numpy < 2 and pandas < 3.
+pyspark==3.5.9
+boto3==1.42.0
+minio==7.2.20
+pymongo==4.17.0
+requests==2.34.2
+pandas==2.2.3
+numpy==1.26.4
+pytest==9.1.1

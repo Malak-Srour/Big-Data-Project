@@ -1,0 +1,119 @@
+# Public Banking Complaints Data Platform - local stack.
+#
+#   minio       S3-compatible object store (raw / curated / quarantine / quality / state)
+#   minio-init  one-shot: creates bucket "cfpb" and its prefixes, then exits
+#   mongodb     serving database
+#   pipeline    Python 3.11 + Java 17 + PySpark 3.5 (local mode); runs ingestion, Spark, tests
+#   dashboard   Streamlit UI on port 8501
+#
+# All credentials come from the root `.env` file (template: config/.env.example).
+#
+# Note on the MinIO image: MinIO Inc. stopped publishing community images and
+# binaries in late 2025 (minio/minio and minio/mc are no longer pullable from Docker
+# Hub or quay.io). We use pgsty/minio and pgsty/mc - the Pigsty project's maintained
+# build of the same AGPL MinIO code base (console included), pinned by release tag.
+
+name: cfpb-platform
+
+x-minio-env: &minio-env
+  MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER in .env}
+  MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in .env}
+
+services:
+  minio:
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      <<: *minio-env
+    ports:
+      - "${MINIO_API_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  minio-init:
+    image: pgsty/mc:RELEASE.2026-10-26T00-00-00Z
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      <<: *minio-env
+      MINIO_ENDPOINT: minio:9000
+      MINIO_BUCKET: ${MINIO_BUCKET:-cfpb}
+    volumes:
+      - ./config/minio-init.sh:/init/minio-init.sh:ro
+    entrypoint: ["/bin/sh", "/init/minio-init.sh"]
+    restart: "no"
+
+  mongodb:
+    image: mongo:7.0.45
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:?set MONGO_INITDB_ROOT_USERNAME in .env}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?set MONGO_INITDB_ROOT_PASSWORD in .env}
+    ports:
+      - "${MONGO_HOST_PORT:-27017}:27017"
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  pipeline:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: cfpb-platform/pipeline:0.1.0
+    env_file: .env
+    environment:
+      MINIO_ENDPOINT: minio:9000
+      MONGO_HOST: mongodb
+      MONGO_PORT: "27017"
+    volumes:
+      - ./:/workspace
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+      mongodb:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "java -version >/dev/null 2>&1 && python -c 'import pyspark, pymongo, minio'"]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: dashboard/Dockerfile
+    image: cfpb-platform/dashboard:0.1.0
+    env_file: .env
+    environment:
+      MONGO_HOST: mongodb
+      MONGO_PORT: "27017"
+    ports:
+      - "${DASHBOARD_PORT:-8501}:8501"
+    volumes:
+      # Live reload during development
+      - ./dashboard:/app/dashboard
+      - ./database:/app/database
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  minio-data:
+  mongo-data:
