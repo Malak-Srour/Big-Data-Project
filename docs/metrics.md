@@ -1,6 +1,6 @@
 # Metric definitions
 
-**Status: DRAFT for review (Zahraa → Malak).** Questions: [`questions.md`](questions.md).
+**Status: final.** Questions: [`questions.md`](questions.md).
 Column names follow the data contract (curated layer / MongoDB, `processing/schema.py` →
 `COLUMN_RENAMES`). Every chart and table must state its **date range** and **denominator**.
 
@@ -30,11 +30,12 @@ Column names follow the data contract (curated layer / MongoDB, `processing/sche
 | **M9** | Relief rate | complaints with `company_response` ∈ {Closed with monetary relief, Closed with non-monetary relief} | same denominator as M8 (final responses) | Monetary and non-monetary relief also reported separately. "Relief" is as reported by the company, not verified. | Q6, Q8 |
 | **M10** | Timely response rate | complaints with `timely = true` | complaints with `timely` not null | Computed overall, by state (R5) and by month. | Q7 |
 
-## 3. Open points (to agree with Malak)
+## 3. Dependencies
 
-1. **Curated layer (Malak):** confirm that empty strings become `null`, `timely` becomes a
-   boolean, and `state` is upper-case 2 letters (contract §4.1). M2, M5 and M10 depend on it.
-2. **Population reference table (Zahraa):** add `database/reference/state_population.json`
+1. **Curated layer:** the metrics rely on the data contract (work plan §4.1): empty strings
+   are `null`, `timely` is a boolean, and `state` is an upper-case 2-letter code. M2, M5 and
+   M10 depend on it.
+2. **Population reference table:** `database/reference/state_population.json`
    (Census 2020 counts, 50 states + DC). JSON because `*.csv` is git-ignored. No new
    library needed. Without it, Q4 shows counts only.
 3. **Window end (R3):** computed automatically from the loaded data, so the dashboard and

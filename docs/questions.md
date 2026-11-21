@@ -4,8 +4,8 @@ Scope: CFPB Consumer Complaint Database, `product = "Debt collection"`, batch + 
 incremental ingestion. Each question maps to one metric in [`metrics.md`](metrics.md), one
 function in `database/queries.py` and one section of `analytics/analysis.ipynb`.
 
-**Status: DRAFT for review (Zahraa → Malak).** Once approved, this list is frozen; changes
-need a new PR approved by both of us.
+**Status: final.** This list is frozen; any change goes through a pull request approved by
+both team members.
 
 All questions use the common rules in `metrics.md` §1: analysis window, deduplication,
 handling of empty values, and the limitations note.
