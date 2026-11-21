@@ -6,18 +6,16 @@ Fallback for ``make_sample.py`` when the real CFPB download is blocked (it was
 blocked with HTTP 403 in the environment where the repo was first set up).
 
 What is realistic:
-  * the exact 18 CSV column names and order of complaints.csv;
+  * the exact 15 CSV column names and order of complaints.csv (layout checked
+    on 2026-11-21; narrative, consent and disputed columns are no longer exported);
   * Product = "Debt collection" with the CFPB's real sub-product / issue /
     sub-issue vocabulary, response categories, submission channels, tags;
   * US state codes weighted roughly by population, masked 3-digit ZIPs ("770XX"),
-    "N/A" for "Consumer disputed?", blank narratives when consent was not given;
-  * awkward CSV content (narratives with commas, quotes and line breaks) so the
-    Spark reader options are exercised.
+    combined tags ("Older American, Servicemember") with a comma inside quotes.
 
 What is NOT real:
   * company names are FICTITIOUS (e.g. "Synthetic Recovery Partners LLC") so no
     complaint is attributed to a real firm;
-  * narratives are generic placeholder text;
   * frequencies are invented - DO NOT draw any analytical conclusion from this file.
 
 Deterministic (fixed seed), so re-running produces an identical file.
@@ -39,10 +37,8 @@ DEFAULT_OUT = Path(__file__).resolve().parents[1] / "tests" / "sample" / "sample
 
 HEADER = [
     "Date received", "Product", "Sub-product", "Issue", "Sub-issue",
-    "Consumer complaint narrative", "Company public response", "Company", "State",
-    "ZIP code", "Tags", "Consumer consent provided?", "Submitted via",
-    "Date sent to company", "Company response to consumer", "Timely response?",
-    "Consumer disputed?", "Complaint ID",
+    "Company public response", "Company", "State", "ZIP code", "Tags", "Submitted via",
+    "Date sent to company", "Company response to consumer", "Timely response?", "Complaint ID",
 ]
 
 SUB_PRODUCTS = {
@@ -128,19 +124,8 @@ COMPANY_RESPONSES = {
 }
 
 SUBMITTED_VIA = {"Web": 88, "Referral": 5, "Phone": 3, "Postal mail": 2, "Email": 1, "Fax": 1}
-CONSENT = {"Consent not provided": 45, "Consent provided": 30, "Other": 10, "": 10, "Consent withdrawn": 5}
 TAGS = {"": 84, "Older American": 10, "Servicemember": 5, "Older American, Servicemember": 1}
 
-NARRATIVES = [
-    "SYNTHETIC SAMPLE TEXT. I received a letter from a collector about an account I do not recognize. "
-    "I asked them to validate the debt, but they never sent any documents.",
-    "SYNTHETIC SAMPLE TEXT. They call me several times a day, including at work, even after I asked them "
-    "to stop.\nI am not sure who the original creditor is.",
-    'SYNTHETIC SAMPLE TEXT. The collector said the balance was {XXXX}, but I already paid the "original" '
-    "account in full, and I have the receipt.",
-    "SYNTHETIC SAMPLE TEXT. A medical bill that my insurance should have covered was sent to collections, "
-    "and now it appears on my credit report.\n\nI disputed it twice, with no answer.",
-]
 
 
 def pick(rng: random.Random, weighted: dict):
@@ -152,8 +137,6 @@ def make_row(rng: random.Random, complaint_id: int) -> list[str]:
     sent = received + timedelta(days=rng.choice([0, 0, 0, 0, 1, 1, 2, 3]))
     issue = pick(rng, {k: v[0] for k, v in ISSUES.items()})
     sub_issue = rng.choice(ISSUES[issue][1])
-    consent = pick(rng, CONSENT)
-    narrative = rng.choice(NARRATIVES) if consent == "Consent provided" else ""
     state = pick(rng, STATES)
     if not state:
         zip_code = ""
@@ -165,9 +148,9 @@ def make_row(rng: random.Random, complaint_id: int) -> list[str]:
     timely = "No" if response == "Untimely response" else ("Yes" if rng.random() < 0.985 else "No")
     return [
         received.isoformat(), "Debt collection", pick(rng, SUB_PRODUCTS), issue, sub_issue,
-        narrative, pick(rng, PUBLIC_RESPONSES), pick(rng, COMPANIES), state, zip_code,
-        pick(rng, TAGS), consent, pick(rng, SUBMITTED_VIA), sent.isoformat(), response,
-        timely, "N/A", str(complaint_id),
+        pick(rng, PUBLIC_RESPONSES), pick(rng, COMPANIES), state, zip_code,
+        pick(rng, TAGS), pick(rng, SUBMITTED_VIA), sent.isoformat(), response,
+        timely, str(complaint_id),
     ]
 
 
