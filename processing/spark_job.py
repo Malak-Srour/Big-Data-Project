@@ -1,65 +1,303 @@
-"""PySpark job: raw layer -> curated layer (+ quarantine and quality reports).
+"""PySpark job: raw layer -> curated layer (+ quarantine and data-quality report).
 
 Owner: Malak (data engineering lead).
 
 Runs in Spark LOCAL mode inside the pipeline container:
-    docker compose exec pipeline python processing/spark_job.py
 
-Planned steps (NOT implemented yet):
-    1. Read raw historical CSV (processing.schema.RAW_SCHEMA + CSV_READ_OPTIONS)
-       and raw API JSON pages; map both to one model (schema.COLUMN_RENAMES).
-    2. Filter Product == "Debt collection".
-    3. Standardise: trim strings, empty -> null, upper-case state codes,
-       "Yes"/"No" -> boolean, keep ZIP code as string.
-    4. Validate each row; failures go to  quarantine/run_id=<id>/  with a `reason` column:
-         - missing/invalid Complaint ID or Date received
-         - Date sent to company earlier than Date received
-         - unknown state code
-    5. Deduplicate on Complaint ID (keep the most recent ingestion).
-    6. Write curated Parquet to  curated/complaints/  partitioned by year/month.
-    7. Write a data-quality report (row counts in/out, null rates, duplicates removed,
-       quarantined rows by reason) to  quality/run_id=<id>.json
+    python -m processing.spark_job                  # full run: MinIO raw -> MinIO curated
+    python -m processing.spark_job --sample         # dev run on tests/sample/sample.csv -> MinIO
+    python -m processing.spark_job --sample --output-base data/local_run   # no MinIO at all
 
-Reading s3a://cfpb/... from MinIO will need the hadoop-aws package, e.g.
-    spark.jars.packages = org.apache.hadoop:hadoop-aws:3.3.4
-plus fs.s3a.endpoint=http://minio:9000, path.style.access=true and the MinIO keys.
+Inputs
+  * historical: the newest  raw/historical/ingest_date=*/complaints.csv.zip
+    (downloaded and unzipped to a local staging folder, cached by SHA-256,
+    because Spark cannot read inside a ZIP)
+  * api:        every       raw/api/ingest_date=*/run_id=*/page_*.json
+
+Outputs (base = s3a://cfpb by default)
+  * curated/complaints/year=YYYY/month=M/   Parquet: the contract in docs/work_plan_*.md §4.1
+  * quarantine/run_id=<id>/                 rejected rows + `reason`
+  * quality/run_id=<id>.json                data-quality report (processing/quality.py)
+  * state/run_logs/spark_job/<id>.json      run log (MinIO runs only)
+
+Design choices
+  * Full recompute from the raw layer on every run: curated is always exactly
+    "raw + rules", so re-running gives the same result (idempotent), and
+    duplicates between the historical file and overlapping API pages are removed.
+  * Quality gate: if more than 5 % of Debt collection rows are quarantined, the
+    curated layer is NOT overwritten (the previous good version stays) and the run fails.
 """
 
 from __future__ import annotations
 
+import argparse
+import json
 import os
+import re
+import zipfile
+from datetime import datetime, timezone
+from functools import reduce
+from pathlib import Path
+
+from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import functions as F
+
+from processing import quality, transform
+from processing.schema import (
+    API_PAGE_SCHEMA,
+    CSV_READ_OPTIONS_WITH_CORRUPT,
+    PARTITION_COLUMNS,
+    RAW_SCHEMA_WITH_CORRUPT,
+)
+
+PRODUCT = os.getenv("CFPB_PRODUCT", "Debt collection")
+DEFAULT_OUTPUT_BASE = f"s3a://{os.getenv('MINIO_BUCKET', 'cfpb')}"
+STAGE_DIR = Path(os.getenv("SPARK_STAGE_DIR", "/tmp/cfpb_stage"))
+SAMPLE_CSV = Path(__file__).resolve().parents[1] / "tests" / "sample" / "sample.csv"
+HISTORICAL_PREFIX = "raw/historical/"
+API_PREFIX = "raw/api/"
+CURATED_PATH = "curated/complaints"
 
 
-def build_spark(app_name: str = "cfpb-spark-job"):
-    """TODO: return a local SparkSession configured for MinIO (s3a) access."""
-    from pyspark.sql import SparkSession
+class QualityGateError(RuntimeError):
+    """Too many rows were quarantined; curated data was left unchanged."""
 
-    return (
-        SparkSession.builder.master("local[*]")
+
+# --------------------------------------------------------------------------- Spark session
+def minio_s3a_conf() -> dict[str, str]:
+    """Spark settings for reading/writing MinIO through the S3A connector.
+
+    The hadoop-aws 3.3.4 + aws-java-sdk-bundle 1.12.262 JARs are baked into the
+    pipeline image (see Dockerfile); they match the Hadoop 3.3.4 client of PySpark 3.5.9.
+    """
+    endpoint = os.getenv("MINIO_ENDPOINT", "minio:9000")
+    secure = os.getenv("MINIO_SECURE", "false").lower() == "true"
+    return {
+        "spark.hadoop.fs.s3a.endpoint": f"{'https' if secure else 'http'}://{endpoint}",
+        "spark.hadoop.fs.s3a.access.key": os.getenv("MINIO_ROOT_USER", ""),
+        "spark.hadoop.fs.s3a.secret.key": os.getenv("MINIO_ROOT_PASSWORD", ""),
+        "spark.hadoop.fs.s3a.path.style.access": "true",  # MinIO: bucket in the path, not the hostname
+        "spark.hadoop.fs.s3a.connection.ssl.enabled": str(secure).lower(),
+        "spark.hadoop.fs.s3a.impl": "org.apache.hadoop.fs.s3a.S3AFileSystem",
+        "spark.hadoop.fs.s3a.aws.credentials.provider":
+            "org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider",
+        "spark.hadoop.mapreduce.fileoutputcommitter.algorithm.version": "2",
+    }
+
+
+def build_spark(app_name: str = "cfpb-spark-job", s3: bool = True, master: str = "local[*]") -> SparkSession:
+    """Local SparkSession; with ``s3=True`` it can read/write ``s3a://cfpb/...`` on MinIO.
+
+    Shared API: database/load_mongo.py (Zahraa) uses this to read the curated layer:
+        spark = build_spark("load-mongo")
+        df = spark.read.parquet("s3a://cfpb/curated/complaints")
+    """
+    builder = (
+        SparkSession.builder.master(master)
         .appName(app_name)
         .config("spark.driver.memory", os.getenv("SPARK_DRIVER_MEMORY", "2g"))
-        # TODO(Malak): s3a / hadoop-aws configuration for MinIO
-        .getOrCreate()
+        .config("spark.sql.session.timeZone", "UTC")
+        .config("spark.sql.shuffle.partitions", os.getenv("SPARK_SHUFFLE_PARTITIONS", "8"))
+        .config("spark.ui.showConsoleProgress", "false")
     )
+    spark = builder.getOrCreate()
+    if s3:
+        # Set on the Hadoop configuration directly: getOrCreate() may return an
+        # already-running session, which would ignore new `spark.hadoop.*` builder options.
+        hadoop_conf = spark.sparkContext._jsc.hadoopConfiguration()
+        for key, value in minio_s3a_conf().items():
+            hadoop_conf.set(key.removeprefix("spark.hadoop."), value)
+    return spark
 
 
-def read_raw(spark):
-    """TODO: read raw CSV + API JSON into one DataFrame with the unified column names."""
-    raise NotImplementedError
+# --------------------------------------------------------------------------- inputs
+def read_csv(spark: SparkSession, path: str) -> DataFrame:
+    return spark.read.options(**CSV_READ_OPTIONS_WITH_CORRUPT).schema(RAW_SCHEMA_WITH_CORRUPT).csv(path)
 
 
-def validate(df):
-    """TODO: return (valid_df, quarantine_df) with a `reason` column on quarantined rows."""
-    raise NotImplementedError
+def read_historical(spark: SparkSession, csv_path: str, run_id: str, ingested_at: str) -> DataFrame:
+    df = transform.from_raw_csv(read_csv(spark, csv_path))
+    return transform.add_lineage(df, "historical", run_id, F.lit(ingested_at))
 
 
-def deduplicate(df):
-    """TODO: keep one row per Complaint ID."""
-    raise NotImplementedError
+def read_api(spark: SparkSession, base: str) -> DataFrame:
+    """All raw API pages under ``<base>/raw/api/``; run id and ingestion time come from each file's path."""
+    pages = (
+        spark.read.schema(API_PAGE_SCHEMA)
+        .option("multiLine", "true")              # one JSON document per file
+        .option("recursiveFileLookup", "true")
+        .option("pathGlobFilter", "page_*.json")
+        .json(f"{base}/{API_PREFIX}")
+        .withColumn("_run_id", F.regexp_extract(F.input_file_name(), r"run_id=([^/]+)/", 1))
+    )
+    rows = transform.from_api_pages(pages, keep=["_run_id"])
+    # run ids start with the UTC start time: 20261121T094501Z-3f9a1c
+    ingested = F.to_timestamp(F.substring("_run_id", 1, 16), "yyyyMMdd'T'HHmmss'Z'")
+    return transform.add_lineage(rows, "api", F.col("_run_id"), ingested)
 
 
-def main() -> int:
-    raise NotImplementedError("spark_job is not implemented yet (see Roadmap)")
+def latest_historical_object(client) -> str | None:
+    """Newest raw historical ZIP (object names sort by ingest_date)."""
+    from ingestion.common import minio_client
+
+    zips = [n for n in minio_client.list_objects(client, prefix=HISTORICAL_PREFIX) if n.endswith(".zip")]
+    return max(zips) if zips else None
+
+
+def stage_historical(client, object_name: str) -> tuple[Path, dict]:
+    """Download + unzip the raw ZIP to STAGE_DIR/<sha256>/ (skipped if already staged)."""
+    from ingestion.common import minio_client
+
+    meta = minio_client.object_metadata(client, object_name)
+    folder = STAGE_DIR / meta.get("sha256", Path(object_name).parent.name)
+    marker = folder / "_STAGED"
+    if not marker.exists():
+        folder.mkdir(parents=True, exist_ok=True)
+        zip_path = minio_client.download_file(client, object_name, folder / "complaints.csv.zip")
+        with zipfile.ZipFile(zip_path) as archive:
+            member = next(n for n in archive.namelist() if n.lower().endswith(".csv"))
+            archive.extract(member, folder)
+            (folder / member).rename(folder / "complaints.csv")
+        zip_path.unlink()
+        marker.write_text(object_name)
+    return folder / "complaints.csv", meta
+
+
+def api_pages_exist(base: str, client) -> bool:
+    if base.startswith("s3a://"):
+        from ingestion.common import minio_client
+
+        return any(n.endswith(".json") for n in minio_client.list_objects(client, prefix=API_PREFIX))
+    return any((Path(base) / API_PREFIX).rglob("page_*.json"))
+
+
+# --------------------------------------------------------------------------- outputs
+def write_text(base: str, rel_path: str, text: str, client=None) -> str:
+    if base.startswith("s3a://"):
+        from ingestion.common import minio_client
+
+        minio_client.upload_bytes(client, text.encode("utf-8"), rel_path, content_type="application/json")
+    else:
+        target = Path(base) / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    return f"{base}/{rel_path}"
+
+
+# --------------------------------------------------------------------------- the job
+def process(inputs: list[DataFrame], product: str = PRODUCT) -> tuple[DataFrame, DataFrame, DataFrame]:
+    """Pure part of the job: returns (standardized product rows, quarantine, curated)."""
+    union = reduce(lambda a, b: a.unionByName(b), inputs)
+    rows = transform.standardize(transform.filter_product(union, product))
+    valid, quarantine = transform.validate(rows)
+    curated = transform.to_curated(transform.deduplicate(valid))
+    return rows, quarantine, curated
+
+
+def run(
+    spark: SparkSession,
+    run_id: str,
+    output_base: str = DEFAULT_OUTPUT_BASE,
+    input_csv: str | None = None,
+    include_api: bool = True,
+    client=None,
+    max_quarantine_share: float = quality.DEFAULT_MAX_QUARANTINE_SHARE,
+) -> dict:
+    """Run the job once. Returns the quality report (raises QualityGateError if the gate fails)."""
+    now = datetime.now(timezone.utc).isoformat()
+    inputs: list[DataFrame] = []
+    sources: dict[str, str] = {}
+
+    if input_csv:                                            # dev / test run on a local CSV
+        inputs.append(read_historical(spark, input_csv, run_id, now))
+        sources["historical"] = input_csv
+    else:
+        obj = latest_historical_object(client)
+        if obj:
+            csv_path, meta = stage_historical(client, obj)
+            ingest_date = re.search(r"ingest_date=(\d{4}-\d{2}-\d{2})", obj)
+            ingested_at = f"{ingest_date.group(1)}T00:00:00+00:00" if ingest_date else now
+            inputs.append(read_historical(spark, str(csv_path), meta.get("run_id", obj), ingested_at))
+            sources["historical"] = obj
+
+    if include_api and api_pages_exist(output_base, client):
+        inputs.append(read_api(spark, output_base))
+        sources["api"] = f"{output_base}/{API_PREFIX}"
+
+    if not inputs:
+        raise RuntimeError("Raw layer is empty: run `python -m ingestion.historical_load` first.")
+    print(f"[spark_job] inputs: {sources}")
+
+    rows, quarantine, curated = process(inputs)
+    rows = rows.persist()
+    quarantine, curated = quarantine.persist(), curated.persist()
+
+    by_source = {r["_source"]: r["count"] for r in rows.groupBy("_source").count().collect()}
+    rows_product = sum(by_source.values())
+    rows_curated = curated.count()
+    rows_valid = rows_product - quarantine.count()
+
+    report = quality.build_report(
+        run_id=run_id, rows_read=by_source, rows_product=rows_product, quarantine=quarantine,
+        rows_valid=rows_valid, curated=curated, rows_curated=rows_curated,
+        max_quarantine_share=max_quarantine_share,
+    )
+    report["inputs"] = sources
+
+    if report["rows_quarantined"]:
+        quarantine.write.mode("overwrite").parquet(f"{output_base}/quarantine/run_id={run_id}")
+    write_text(output_base, f"quality/run_id={run_id}.json", json.dumps(report, indent=2), client)
+
+    if not report["passed"]:
+        raise QualityGateError(
+            f"{report['quarantine_share']:.1%} of rows quarantined (limit {max_quarantine_share:.0%}); "
+            "curated layer left unchanged. See the quality report."
+        )
+
+    (curated.write.mode("overwrite").partitionBy(*PARTITION_COLUMNS)
+     .parquet(f"{output_base}/{CURATED_PATH}"))
+    for df in (rows, quarantine, curated):
+        df.unpersist()
+    print(f"[spark_job] curated={rows_curated:,} quarantined={report['rows_quarantined']:,} "
+          f"duplicates_removed={report['duplicates_removed']:,} -> {output_base}/{CURATED_PATH}")
+    return report
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Raw -> curated Spark job (local mode).")
+    parser.add_argument("--sample", action="store_true", help="use tests/sample/sample.csv as the only input")
+    parser.add_argument("--input-csv", help="use this local CSV as the historical input")
+    parser.add_argument("--output-base", default=DEFAULT_OUTPUT_BASE,
+                        help="s3a://cfpb (default) or a local folder, e.g. data/local_run")
+    parser.add_argument("--no-api", action="store_true", help="ignore raw API pages")
+    parser.add_argument("--max-quarantine-share", type=float, default=quality.DEFAULT_MAX_QUARANTINE_SHARE)
+    args = parser.parse_args(argv)
+
+    input_csv = str(SAMPLE_CSV) if args.sample else args.input_csv
+    use_minio = args.output_base.startswith("s3a://")
+    spark = build_spark(s3=use_minio)
+    try:
+        if use_minio:
+            from ingestion.common import minio_client
+            from ingestion.common.state import RunLog
+
+            client = minio_client.get_client()
+            with RunLog(client, step="spark_job") as log:
+                report = run(spark, log.run_id, args.output_base, input_csv, not args.no_api, client,
+                             args.max_quarantine_share)
+                log.details.update({k: report[k] for k in (
+                    "rows_product", "rows_quarantined", "rows_curated", "duplicates_removed", "passed")})
+        else:
+            from ingestion.common.state import new_run_id
+
+            run(spark, new_run_id(), args.output_base, input_csv, not args.no_api, None,
+                args.max_quarantine_share)
+    except QualityGateError as exc:
+        print(f"[spark_job] QUALITY GATE FAILED: {exc}")
+        return 3
+    finally:
+        spark.stop()
+    return 0
 
 
 if __name__ == "__main__":

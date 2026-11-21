@@ -6,7 +6,9 @@ FROM python:3.11.18-slim-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_DEFAULT_TIMEOUT=120 \
+    PIP_RETRIES=10
 
 # Java 17 runtime for Spark, plus procps (`ps`, needed by Spark's launch scripts).
 RUN apt-get update \
@@ -21,6 +23,28 @@ ENV JAVA_HOME=/opt/java \
 
 COPY requirements-pipeline.txt /tmp/requirements-pipeline.txt
 RUN pip install -r /tmp/requirements-pipeline.txt
+
+# S3A connector so Spark can read/write MinIO (s3a://cfpb/...).
+# Versions must match the Hadoop client bundled in PySpark 3.5.9 (Hadoop 3.3.4):
+#   hadoop-aws 3.3.4  ->  aws-java-sdk-bundle 1.12.262 (from hadoop-project 3.3.4 pom).
+# Baked into pyspark/jars (on Spark's classpath automatically); SHA-1 verified
+# against Maven Central, so the build fails if a download is corrupted.
+RUN python - <<'EOF'
+import hashlib, os, urllib.request, pyspark
+MAVEN = "https://repo1.maven.org/maven2"
+jars = os.path.join(os.path.dirname(pyspark.__file__), "jars")
+for url, sha1 in [
+    (f"{MAVEN}/org/apache/hadoop/hadoop-aws/3.3.4/hadoop-aws-3.3.4.jar",
+     "a65839fbf1869f81a1632e09f415e586922e4f80"),
+    (f"{MAVEN}/com/amazonaws/aws-java-sdk-bundle/1.12.262/aws-java-sdk-bundle-1.12.262.jar",
+     "02deec3a0ad83d13d032b1812421b23d7a961eea"),
+]:
+    dest = os.path.join(jars, url.rsplit("/", 1)[1])
+    urllib.request.urlretrieve(url, dest)
+    digest = hashlib.sha1(open(dest, "rb").read()).hexdigest()
+    assert digest == sha1, f"checksum mismatch for {dest}: {digest}"
+    print("added", dest)
+EOF
 
 # The repository is bind-mounted here by docker-compose.
 WORKDIR /workspace
