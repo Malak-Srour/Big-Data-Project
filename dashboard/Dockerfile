@@ -4,7 +4,6 @@ FROM python:3.11.18-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_DEFAULT_TIMEOUT=120 \
     PIP_RETRIES=10 \
@@ -12,7 +11,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     STREAMLIT_BROWSER_GATHER_USAGE_STATS=false
 
 COPY requirements-dashboard.txt /tmp/requirements-dashboard.txt
-RUN pip install -r /tmp/requirements-dashboard.txt
+# pip's download cache lives in a BuildKit cache mount (not in the image): if a slow
+# connection breaks the build, the next try reuses the wheels already downloaded.
+RUN --mount=type=cache,target=/root/.cache/pip pip install -r /tmp/requirements-dashboard.txt
 
 WORKDIR /app
 COPY database/ /app/database/

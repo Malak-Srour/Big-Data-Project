@@ -5,7 +5,6 @@ FROM python:3.11.18-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_DEFAULT_TIMEOUT=120 \
     PIP_RETRIES=10
@@ -22,15 +21,18 @@ ENV JAVA_HOME=/opt/java \
     PYTHONPATH=/workspace
 
 COPY requirements-pipeline.txt /tmp/requirements-pipeline.txt
-RUN pip install -r /tmp/requirements-pipeline.txt
+# pip's download cache lives in a BuildKit cache mount (not in the image): if a slow
+# connection breaks the build, the next try reuses the wheels already downloaded.
+RUN --mount=type=cache,target=/root/.cache/pip pip install -r /tmp/requirements-pipeline.txt
 
 # S3A connector so Spark can read/write MinIO (s3a://cfpb/...).
 # Versions must match the Hadoop client bundled in PySpark 3.5.9 (Hadoop 3.3.4):
 #   hadoop-aws 3.3.4  ->  aws-java-sdk-bundle 1.12.262 (from hadoop-project 3.3.4 pom).
 # Baked into pyspark/jars (on Spark's classpath automatically); SHA-1 verified
 # against Maven Central, so the build fails if a download is corrupted.
-RUN python - <<'EOF'
-import hashlib, os, urllib.request, pyspark
+# Downloads are kept in a cache mount, so a retried build does not fetch them again.
+RUN --mount=type=cache,target=/root/.cache/jars python - <<'EOF'
+import hashlib, os, shutil, urllib.request, pyspark
 MAVEN = "https://repo1.maven.org/maven2"
 jars = os.path.join(os.path.dirname(pyspark.__file__), "jars")
 for url, sha1 in [
@@ -39,10 +41,14 @@ for url, sha1 in [
     (f"{MAVEN}/com/amazonaws/aws-java-sdk-bundle/1.12.262/aws-java-sdk-bundle-1.12.262.jar",
      "02deec3a0ad83d13d032b1812421b23d7a961eea"),
 ]:
-    dest = os.path.join(jars, url.rsplit("/", 1)[1])
-    urllib.request.urlretrieve(url, dest)
-    digest = hashlib.sha1(open(dest, "rb").read()).hexdigest()
-    assert digest == sha1, f"checksum mismatch for {dest}: {digest}"
+    name = url.rsplit("/", 1)[1]
+    cached = os.path.join("/root/.cache/jars", name)
+    sha = lambda p: hashlib.sha1(open(p, "rb").read()).hexdigest()
+    if not (os.path.exists(cached) and sha(cached) == sha1):
+        urllib.request.urlretrieve(url, cached)
+    assert sha(cached) == sha1, f"checksum mismatch for {name}: {sha(cached)}"
+    dest = os.path.join(jars, name)
+    shutil.copyfile(cached, dest)
     print("added", dest)
 EOF
 

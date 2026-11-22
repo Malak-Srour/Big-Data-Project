@@ -12,4 +12,7 @@ deduplication, data quality, quarantine).
 | 2026-11-21 | M1 Real development sample | `tests/sample/sample.csv` | | Found CFPB now exports 15 columns (not 18); schema adapted, 3 retired columns kept as null |
 | 2026-11-21 | M3/M4 Spark job (written, run pending) | `processing/`, `tests/test_processing_transform.py`, `tests/test_end_to_end.py` | | Cleaning, validation + quarantine, dedup, quality gate, S3A to MinIO |
 | 2026-11-21 | M6 Scheduler container + Makefile targets | `docker-compose.yml`, `Makefile` | | Daily batch at 02:00 UTC |
+| 2026-11-22 | M0 Stack verified on my PC; Docker build made resilient to slow networks | `Dockerfile`, `dashboard/Dockerfile` | | BuildKit cache mounts for pip and jars; all 46 tests pass in the container |
+| 2026-11-22 | M2 First real historical load | MinIO `raw/historical/` | | 1,243,359 Debt collection rows, newest 2026-11-20 (200 s) |
+| 2026-11-22 | M4 First real Spark run | MinIO `curated/`, `quarantine/`, `quality/` | | 1,241,453 curated rows (2013-07-10 to 2026-11-20); 1,906 quarantined (0.15%: 1,754 sent before received, 152 unknown state); 0 duplicates; gate passed (725 s) |
 | | | | | |
