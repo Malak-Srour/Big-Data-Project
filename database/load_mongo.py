@@ -2,16 +2,20 @@
 
 Owner: Zahraa (database lead).
 
-Planned behaviour:
-    1. Read curated Parquet from MinIO (curated/complaints/).                 (Z3)
+Run:  docker compose exec pipeline python -m database.load_mongo                  (curated)
+      docker compose exec pipeline python -m database.load_mongo --source sample  (dev sample)
+
+Behaviour:
+    1. Read the source: curated Parquet from MinIO (`read_curated`) or the dev
+       sample cleaned with the Spark job's rules (`read_sample`).             (Z3 - done)
     2. Upsert into collection `complaints` with _id = complaint_id
-       (idempotent: re-running a load never creates duplicates).              (Z3)
+       (idempotent: re-running a load never creates duplicates).              (Z3 - done)
     3. Build pre-aggregated collections for the dashboard, e.g.               (Z4)
          - agg_sub_issue_monthly   (sub_issue x month counts)
          - agg_state               (counts per state, per-capita if population is added)
          - agg_company_response    (response category x timely x year)
     4. Create indexes and the schema validator (see `create_indexes`).        (Z2 - done)
-    5. Record the load (counts, duration) in collection `load_runs`.          (Z3)
+    5. Record the load (counts, duration) in collection `load_runs`.          (Z3 - done)
 
 Document shape (collection `complaints`):
     {
@@ -28,10 +32,16 @@ Document shape (collection `complaints`):
 
 from __future__ import annotations
 
-from pymongo import ASCENDING, DESCENDING, IndexModel
-from pymongo.database import Database
+import argparse
+import uuid
+from datetime import date, datetime, timezone
 
-# from database.mongo_client import get_database
+from bson.int64 import Int64
+from pymongo import ASCENDING, DESCENDING, IndexModel, ReplaceOne
+from pymongo.database import Database
+from pymongo.errors import BulkWriteError
+
+from database.mongo_client import get_database
 
 COMPLAINTS = "complaints"
 LOAD_RUNS = "load_runs"
@@ -155,9 +165,111 @@ def create_indexes(db: Database) -> dict[str, list[str]]:
     }
 
 
-def load_complaints(db, records) -> dict:
-    """TODO (Z3): bulk upsert records (batched ReplaceOne with upsert=True); return counts."""
-    raise NotImplementedError
+# ---------------------------------------------------------------------------
+# Z3 - Step 1: read the source into the data-contract shape (work plan §4.1)
+# ---------------------------------------------------------------------------
+# Two possible sources, both returning EXACTLY the curated contract columns:
+#   curated - the real thing: Parquet written by Malak's Spark job to MinIO (daily batch)
+#   sample  - the dev sample CSV, cleaned in memory with Malak's own Spark code
+# We reuse processing.spark_job instead of writing our own cleaning, so the sample
+# and the real data are cleaned by the same rules (and we only read, never edit, it).
+
+SAMPLE_PATH = "tests/sample/sample.csv"
+BATCH_SIZE = 1000
+
+
+def read_sample(spark, path: str = SAMPLE_PATH):
+    """Clean the sample CSV with the Spark job's rules; returns curated-shaped rows."""
+    from pyspark.sql import functions as F
+
+    from processing import spark_job
+
+    raw = spark_job.read_historical(
+        spark, path, run_id="sample", ingested_at=datetime.now(timezone.utc).isoformat()
+    )
+    # process() = filter Debt collection -> standardize -> validate -> dedupe -> curated.
+    # It returns (standardized rows, quarantined rows, curated rows): we keep the curated.
+    _, _, curated = spark_job.process([raw])
+    return curated.withColumn("_source", F.lit("sample"))  # mark where these rows came from
+
+
+def read_curated(spark):
+    """Read the curated layer (Parquet) from MinIO: s3a://cfpb/curated/complaints."""
+    from processing import spark_job
+
+    return spark.read.parquet(f"{spark_job.DEFAULT_OUTPUT_BASE}/{spark_job.CURATED_PATH}")
+
+
+# ---------------------------------------------------------------------------
+# Z3 - Step 2: turn each row into a MongoDB document and upsert in batches
+# ---------------------------------------------------------------------------
+
+# Columns we do NOT store as fields in MongoDB:
+#   complaint_id             - becomes _id instead
+#   complaint_what_happened, consumer_consent_provided, consumer_disputed
+#                            - CFPB no longer exports them (always null, data_dictionary.md)
+#   _source, _run_id, _ingested_at - lineage, moved into the `_meta` sub-document
+#   year, month              - Parquet partition folders, not data
+NOT_LOADED = {
+    "complaint_id",
+    "complaint_what_happened", "consumer_consent_provided", "consumer_disputed",
+    "_source", "_run_id", "_ingested_at",
+    "year", "month",
+}
+
+
+def to_document(row: dict, run_id: str, loaded_at: datetime) -> dict:
+    """Convert one Spark row (as a dict) into the MongoDB document shape."""
+    doc = {"_id": Int64(row["complaint_id"])}  # Int64 -> stored as BSON "long" (validator)
+    for key, value in row.items():
+        if key in NOT_LOADED:
+            continue
+        # MongoDB stores datetimes, not plain dates -> midnight of that day.
+        if isinstance(value, date) and not isinstance(value, datetime):
+            value = datetime(value.year, value.month, value.day)
+        doc[key] = value
+    doc["_meta"] = {
+        "source": row.get("_source"),               # historical | api | sample
+        "spark_run_id": row.get("_run_id"),          # Spark job run that produced the row
+        "ingested_at": row.get("_ingested_at"),
+        "load_run_id": run_id,                       # this load (see collection load_runs)
+        "loaded_at": loaded_at,
+    }
+    return doc
+
+
+def load_complaints(db: Database, documents) -> dict:
+    """Upsert documents into `complaints`, BATCH_SIZE at a time.
+
+    ReplaceOne(..., upsert=True) means: "replace the complaint with this _id, or insert
+    it if it does not exist yet". So loading the same data twice never creates
+    duplicates (idempotent): the second run only matches, it inserts nothing.
+    """
+    stats = {"rows_read": 0, "inserted": 0, "matched": 0, "modified": 0, "rejected": 0}
+    batch = []
+
+    def flush():
+        if not batch:
+            return
+        try:
+            # ordered=False: one bad document does not stop the rest of the batch.
+            result = db[COMPLAINTS].bulk_write(batch, ordered=False)
+            details = result.bulk_api_result
+        except BulkWriteError as exc:  # e.g. a document rejected by the validator
+            details = exc.details
+            stats["rejected"] += len(details["writeErrors"])
+        stats["inserted"] += details["nUpserted"]
+        stats["matched"] += details["nMatched"]
+        stats["modified"] += details["nModified"]
+        batch.clear()
+
+    for doc in documents:
+        stats["rows_read"] += 1
+        batch.append(ReplaceOne({"_id": doc["_id"]}, doc, upsert=True))
+        if len(batch) >= BATCH_SIZE:
+            flush()
+    flush()
+    return stats
 
 
 def build_aggregates(db) -> None:
@@ -165,8 +277,61 @@ def build_aggregates(db) -> None:
     raise NotImplementedError
 
 
-def main() -> int:
-    raise NotImplementedError("load_mongo is not implemented yet (see Roadmap)")
+# ---------------------------------------------------------------------------
+# Z3 - Step 3: run the whole load and record it in `load_runs`
+# ---------------------------------------------------------------------------
+
+def run_load(db: Database, spark, source: str = "curated") -> dict:
+    """Indexes -> read -> upsert -> write one `load_runs` document. Returns that document."""
+    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:6]
+    started_at = datetime.now(timezone.utc)
+    run = {"_id": run_id, "source": source, "started_at": started_at, "status": "running"}
+
+    try:
+        create_indexes(db)  # idempotent: cheap when they already exist
+        df = read_sample(spark) if source == "sample" else read_curated(spark)
+        # toLocalIterator() streams rows to Python partition by partition,
+        # so the full dataset never has to fit in memory at once.
+        documents = (to_document(r.asDict(), run_id, started_at) for r in df.toLocalIterator())
+        run.update(load_complaints(db, documents))
+        run["status"] = "success" if run["rejected"] == 0 else "partial"
+    except Exception as exc:
+        run.update(status="failed", error=f"{type(exc).__name__}: {exc}")
+        raise
+    finally:
+        # Always record the run, even when it failed (useful for the dashboard and debugging).
+        run["finished_at"] = datetime.now(timezone.utc)
+        run["duration_s"] = round((run["finished_at"] - started_at).total_seconds(), 1)
+        db[LOAD_RUNS].replace_one({"_id": run_id}, run, upsert=True)
+    return run
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Command line:
+        python -m database.load_mongo                    (curated layer = the daily batch)
+        python -m database.load_mongo --source sample    (development sample)
+
+    The default is "curated" because the daily scheduler (ingestion/scheduler.py)
+    calls this module without arguments after the Spark job.
+    """
+    parser = argparse.ArgumentParser(description="Load complaints into MongoDB")
+    parser.add_argument("--source", choices=["curated", "sample"], default="curated")
+    args = parser.parse_args(argv)
+
+    from processing.spark_job import build_spark  # shared Spark session (work plan §4.3)
+
+    # s3=True only for the curated layer (MinIO); the sample is a local file.
+    spark = build_spark("cfpb-load-mongo", s3=(args.source == "curated"))
+    try:
+        run = run_load(get_database(), spark, args.source)
+    finally:
+        spark.stop()
+    print(
+        f"[load_mongo] {run['status']}: read {run['rows_read']}, inserted {run['inserted']}, "
+        f"updated {run['modified']}, rejected {run['rejected']} in {run['duration_s']}s "
+        f"(run {run['_id']})"
+    )
+    return 0 if run["status"] == "success" else 1
 
 
 if __name__ == "__main__":
