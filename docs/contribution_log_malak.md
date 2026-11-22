@@ -15,4 +15,5 @@ deduplication, data quality, quarantine).
 | 2026-11-22 | M0 Stack verified on my PC; Docker build made resilient to slow networks | `Dockerfile`, `dashboard/Dockerfile` | | BuildKit cache mounts for pip and jars; all 46 tests pass in the container |
 | 2026-11-22 | M2 First real historical load | MinIO `raw/historical/` | | 1,243,359 Debt collection rows, newest 2026-11-20 (200 s) |
 | 2026-11-22 | M4 First real Spark run | MinIO `curated/`, `quarantine/`, `quality/` | | 1,241,453 curated rows (2013-07-10 to 2026-11-20); 1,906 quarantined (0.15%: 1,754 sent before received, 152 unknown state); 0 duplicates; gate passed (725 s) |
+| 2026-11-22 | M7 First end-to-end run with Zahraa's loader | MinIO `curated/` → MongoDB `complaints` | | Merged main (Z1–Z3) into my branch, 58 tests pass; 1,241,453 rows loaded, 0 rejected, counts match curated exactly (1,125 s) |
 | | | | | |
