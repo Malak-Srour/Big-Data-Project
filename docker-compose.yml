@@ -62,11 +62,14 @@ services:
     volumes:
       - mongo-data:/data/db
     healthcheck:
+      # mongosh (Node.js) can take >10 s just to start on a busy laptop, so the
+      # timeout is generous; a 5 s timeout marked a working MongoDB "unhealthy".
       test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 20s
+      interval: 30s
+      timeout: 30s
+      retries: 5
+      start_period: 60s
+      start_interval: 5s
     restart: unless-stopped
 
   pipeline:
