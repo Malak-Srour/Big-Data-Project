@@ -2,11 +2,12 @@
 
 Owner: Zahraa (database lead).
 
-Run:  docker compose exec pipeline python -m database.load_mongo --source sample
+Run:  docker compose exec pipeline python -m database.load_mongo                  (curated)
+      docker compose exec pipeline python -m database.load_mongo --source sample  (dev sample)
 
 Behaviour:
-    1. Read the source: the dev sample now (`read_sample`), curated Parquet
-       from MinIO later (`read_curated`, after Malak's M4).                  (Z3 - done for sample)
+    1. Read the source: curated Parquet from MinIO (`read_curated`) or the dev
+       sample cleaned with the Spark job's rules (`read_sample`).             (Z3 - done)
     2. Upsert into collection `complaints` with _id = complaint_id
        (idempotent: re-running a load never creates duplicates).              (Z3 - done)
     3. Build pre-aggregated collections for the dashboard, e.g.               (Z4)
@@ -167,77 +168,54 @@ def create_indexes(db: Database) -> dict[str, list[str]]:
 # ---------------------------------------------------------------------------
 # Z3 - Step 1: read the source into the data-contract shape (work plan §4.1)
 # ---------------------------------------------------------------------------
-# Today the source is the development sample (CSV). When Malak's curated layer is
-# ready, only `read_curated()` changes: everything after it stays the same.
+# Two possible sources, both returning EXACTLY the curated contract columns:
+#   curated - the real thing: Parquet written by Malak's Spark job to MinIO (daily batch)
+#   sample  - the dev sample CSV, cleaned in memory with Malak's own Spark code
+# We reuse processing.spark_job instead of writing our own cleaning, so the sample
+# and the real data are cleaned by the same rules (and we only read, never edit, it).
 
 SAMPLE_PATH = "tests/sample/sample.csv"
 BATCH_SIZE = 1000
 
-# Columns that hold text: trimmed, and "" turned into null (metrics.md rule R4).
-TEXT_COLUMNS = [
-    "product", "sub_product", "issue", "sub_issue", "complaint_what_happened",
-    "company_public_response", "company", "state", "zip_code", "tags",
-    "consumer_consent_provided", "submitted_via", "company_response", "timely",
-    "consumer_disputed",
-]
-
 
 def read_sample(spark, path: str = SAMPLE_PATH):
-    """Read the sample CSV with Spark and return a DataFrame in the contract shape."""
+    """Clean the sample CSV with the Spark job's rules; returns curated-shaped rows."""
     from pyspark.sql import functions as F
 
-    from processing.schema import COLUMN_RENAMES, CSV_READ_OPTIONS, RAW_SCHEMA
+    from processing import spark_job
 
-    # 1. Read with the explicit schema (same options as Malak's Spark job).
-    df = spark.read.options(**CSV_READ_OPTIONS).schema(RAW_SCHEMA).csv(path)
-
-    # 2. Rename "Date received" -> date_received, etc.
-    for raw_name, new_name in COLUMN_RENAMES.items():
-        df = df.withColumnRenamed(raw_name, new_name)
-
-    # 3. Trim text and turn empty strings into null.
-    for col in TEXT_COLUMNS:
-        trimmed = F.trim(F.col(col))
-        df = df.withColumn(col, F.when(trimmed == "", None).otherwise(trimmed))
-
-    # 4. Contract types: upper-case state, Yes/No -> boolean, tags -> array.
-    df = (
-        df.withColumn("state", F.upper("state"))
-        .withColumn(
-            "timely",
-            F.when(F.col("timely") == "Yes", True)
-            .when(F.col("timely") == "No", False)
-            .otherwise(None),  # anything else (e.g. "N/A") -> unknown
-        )
-        .withColumn(
-            "tags",  # "Older American, Servicemember" -> ["Older American", "Servicemember"]
-            F.when(F.col("tags").isNull(), F.array().cast("array<string>"))
-            .otherwise(F.split("tags", r"\s*,\s*")),
-        )
+    raw = spark_job.read_historical(
+        spark, path, run_id="sample", ingested_at=datetime.now(timezone.utc).isoformat()
     )
-
-    # 5. Option 4 scope + lineage columns (same names as the curated layer).
-    return (
-        df.filter(F.col("product") == "Debt collection")
-        .withColumn("_source", F.lit("sample"))
-        .withColumn("_ingested_at", F.current_timestamp())
-    )
+    # process() = filter Debt collection -> standardize -> validate -> dedupe -> curated.
+    # It returns (standardized rows, quarantined rows, curated rows): we keep the curated.
+    _, _, curated = spark_job.process([raw])
+    return curated.withColumn("_source", F.lit("sample"))  # mark where these rows came from
 
 
 def read_curated(spark):
-    """TODO: read curated Parquet from MinIO once Malak's Spark job (M3/M4) is merged."""
-    raise NotImplementedError("curated layer not available yet - use --source sample")
+    """Read the curated layer (Parquet) from MinIO: s3a://cfpb/curated/complaints."""
+    from processing import spark_job
+
+    return spark.read.parquet(f"{spark_job.DEFAULT_OUTPUT_BASE}/{spark_job.CURATED_PATH}")
 
 
 # ---------------------------------------------------------------------------
 # Z3 - Step 2: turn each row into a MongoDB document and upsert in batches
 # ---------------------------------------------------------------------------
 
-# Columns we do NOT store in MongoDB:
-#   complaint_what_happened - narrative text, no NLP in scope (keeps documents small)
-#   complaint_id            - becomes _id instead
-#   _source/_ingested_at    - moved into the `_meta` sub-document
-NOT_LOADED = {"complaint_what_happened", "complaint_id", "_source", "_ingested_at"}
+# Columns we do NOT store as fields in MongoDB:
+#   complaint_id             - becomes _id instead
+#   complaint_what_happened, consumer_consent_provided, consumer_disputed
+#                            - CFPB no longer exports them (always null, data_dictionary.md)
+#   _source, _run_id, _ingested_at - lineage, moved into the `_meta` sub-document
+#   year, month              - Parquet partition folders, not data
+NOT_LOADED = {
+    "complaint_id",
+    "complaint_what_happened", "consumer_consent_provided", "consumer_disputed",
+    "_source", "_run_id", "_ingested_at",
+    "year", "month",
+}
 
 
 def to_document(row: dict, run_id: str, loaded_at: datetime) -> dict:
@@ -250,7 +228,13 @@ def to_document(row: dict, run_id: str, loaded_at: datetime) -> dict:
         if isinstance(value, date) and not isinstance(value, datetime):
             value = datetime(value.year, value.month, value.day)
         doc[key] = value
-    doc["_meta"] = {"source": row.get("_source"), "run_id": run_id, "loaded_at": loaded_at}
+    doc["_meta"] = {
+        "source": row.get("_source"),               # historical | api | sample
+        "spark_run_id": row.get("_run_id"),          # Spark job run that produced the row
+        "ingested_at": row.get("_ingested_at"),
+        "load_run_id": run_id,                       # this load (see collection load_runs)
+        "loaded_at": loaded_at,
+    }
     return doc
 
 
@@ -297,7 +281,7 @@ def build_aggregates(db) -> None:
 # Z3 - Step 3: run the whole load and record it in `load_runs`
 # ---------------------------------------------------------------------------
 
-def run_load(db: Database, spark, source: str = "sample") -> dict:
+def run_load(db: Database, spark, source: str = "curated") -> dict:
     """Indexes -> read -> upsert -> write one `load_runs` document. Returns that document."""
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:6]
     started_at = datetime.now(timezone.utc)
@@ -324,16 +308,20 @@ def run_load(db: Database, spark, source: str = "sample") -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     """Command line:
-        python -m database.load_mongo --source sample     (development sample)
-        python -m database.load_mongo --source curated    (after Malak's M4)
+        python -m database.load_mongo                    (curated layer = the daily batch)
+        python -m database.load_mongo --source sample    (development sample)
+
+    The default is "curated" because the daily scheduler (ingestion/scheduler.py)
+    calls this module without arguments after the Spark job.
     """
     parser = argparse.ArgumentParser(description="Load complaints into MongoDB")
-    parser.add_argument("--source", choices=["sample", "curated"], default="sample")
+    parser.add_argument("--source", choices=["curated", "sample"], default="curated")
     args = parser.parse_args(argv)
 
     from processing.spark_job import build_spark  # shared Spark session (work plan §4.3)
 
-    spark = build_spark("cfpb-load-mongo")
+    # s3=True only for the curated layer (MinIO); the sample is a local file.
+    spark = build_spark("cfpb-load-mongo", s3=(args.source == "curated"))
     try:
         run = run_load(get_database(), spark, args.source)
     finally:
