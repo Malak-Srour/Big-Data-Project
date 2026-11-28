@@ -7,6 +7,7 @@ Integration against the real MinIO server is covered by ``tests/test_smoke.py``.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 from minio.error import S3Error
@@ -23,6 +24,11 @@ class _Obj:
     object_name: str
     data: bytes
     metadata: dict = field(default_factory=dict)
+    last_modified: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+
+    @property
+    def size(self) -> int:
+        return len(self.data)
 
 
 @dataclass
@@ -30,6 +36,7 @@ class _Stat:
     object_name: str
     size: int
     metadata: dict
+    last_modified: datetime | None = None
 
 
 class _Response:
@@ -87,7 +94,7 @@ class FakeMinio:
             obj = self._bucket(bucket)[name]
         except KeyError:
             raise _missing("NoSuchKey", bucket, name) from None
-        return _Stat(name, len(obj.data), obj.metadata)
+        return _Stat(name, len(obj.data), obj.metadata, obj.last_modified)
 
     def list_objects(self, bucket, prefix="", recursive=True):
         return [obj for name, obj in sorted(self._bucket(bucket).items()) if name.startswith(prefix)]

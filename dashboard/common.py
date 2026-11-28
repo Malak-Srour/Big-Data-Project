@@ -22,8 +22,9 @@ from database import mongo_client
 from database.queries import LIMITATIONS_NOTE, MIN_GROUP_SIZE
 
 # Streamlit sends chart data and tables to the browser in Arrow format (pyarrow).
-# In the current dashboard image pyarrow cannot be imported (pyarrow 26 needs NumPy 2,
-# the image pins NumPy 1.26), so we check once and fall back to plain JSON / HTML.
+# The dashboard image now pins NumPy 2, so pyarrow works there. This check is kept as
+# a safety net: if pyarrow cannot be imported (e.g. pyarrow 26 with NumPy 1.x), we
+# fall back to plain JSON / HTML instead of crashing.
 try:
     import pyarrow  # noqa: F401  (only checking that it works)
     ARROW_OK = True
@@ -125,14 +126,22 @@ def _utc(value) -> str:
     return "unknown" if pd.isna(value) else f"{pd.Timestamp(value):%Y-%m-%d %H:%M} UTC"
 
 
+def _day(value) -> str:
+    return "unknown" if value is None or pd.isna(value) else f"{pd.Timestamp(value):%Y-%m-%d}"
+
+
 def last_updated() -> None:
-    """Small caption: when MongoDB was last loaded and when the aggregates were built."""
+    """Small caption: when MongoDB was last loaded, when the aggregates were built,
+    and the newest complaint date in the data (agg_overview.newest_date_received)."""
     runs = load("load_runs", {"status": "success"}, [("finished_at", -1)])
     overview = load("agg_overview")
     loaded = runs["finished_at"].iloc[0] if "finished_at" in runs and len(runs) else None
     built = overview["built_at"].iloc[0] if "built_at" in overview and len(overview) else None
+    newest = (overview["newest_date_received"].iloc[0]
+              if "newest_date_received" in overview and len(overview) else None)
     st.caption(f"Data last updated: MongoDB load finished {_utc(loaded)} · "
-               f"dashboard aggregates built {_utc(built)}")
+               f"dashboard aggregates built {_utc(built)} · "
+               f"newest complaint received {_day(newest)}")
 
 
 # ---------------------------------------------------------------------------

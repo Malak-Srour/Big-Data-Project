@@ -22,6 +22,13 @@ Collections (the agg_* documents also have `window_start`, `window_end`, `built_
     -  agg_overview              one document of headline numbers (queries.overview)
        quality_reports           copy of the Spark data-quality reports in MinIO
                                  (cfpb/quality/run_id=<id>.json), _id = run_id
+       raw_manifest              one document per object under MinIO raw/ (name, size,
+                                 last modified, stored metadata such as sha256 / source /
+                                 run_id / source-etag), _id = object name
+
+Every collection except quality_reports is written to a temporary collection first
+and then renamed over the old one, so readers never see a half-built collection.
+quality_reports is upserted on run_id instead (reports are only ever added).
 """
 
 from __future__ import annotations
@@ -36,24 +43,34 @@ from database import queries
 from ingestion.common import minio_client
 
 QUALITY_PREFIX = "quality/"
+RAW_PREFIX = "raw/"
 
 
 class BuilderSkipped(Exception):
     """A builder could not run (e.g. MinIO is down); the message says why."""
 
 
-def _replace_collection(db, name: str, rows: list[dict], window, built_at) -> int:
-    """Write rows to `name` in one swap: readers never see a half-built collection."""
-    start, end = window
+def _swap_collection(db, name: str, docs: list[dict]) -> int:
+    """Write docs to `name` in one swap: readers never see a half-built collection.
+
+    The documents go to `<name>__tmp`, which is then renamed over `name`. With no
+    documents the collection is simply dropped. Returns the number of documents.
+    """
     tmp = f"{name}__tmp"
     db[tmp].drop()
-    docs = [{**r, "window_start": start, "window_end": end, "built_at": built_at} for r in rows]
     if docs:
         db[tmp].insert_many(docs)
         db[tmp].rename(name, dropTarget=True)
     else:
         db[name].drop()
     return len(docs)
+
+
+def _replace_collection(db, name: str, rows: list[dict], window, built_at) -> int:
+    """Swap in `rows`, each stamped with the analysis window and the build time."""
+    start, end = window
+    docs = [{**r, "window_start": start, "window_end": end, "built_at": built_at} for r in rows]
+    return _swap_collection(db, name, docs)
 
 
 def build_sub_issue_aggregates(db, window, built_at) -> dict:
@@ -155,12 +172,50 @@ def build_quality_reports(db, window, built_at) -> dict:
     return {"quality_reports": copied}
 
 
+def raw_manifest_rows(client) -> list[dict]:
+    """One row per object under MinIO `raw/` (the `.keep` placeholders are ignored).
+
+    Each row: object name, `kind` (historical / api / ...: the folder after raw/),
+    size_bytes, last_modified, and every piece of user metadata stored with the
+    object at upload time (e.g. sha256, source, run_id, source-etag), with "-" in
+    the key replaced by "_" (source-etag -> source_etag). API pages carry no metadata.
+    """
+    rows = []
+    for obj in client.list_objects(minio_client.bucket_name(), prefix=RAW_PREFIX, recursive=True):
+        name = obj.object_name
+        if name.rsplit("/", 1)[-1] == ".keep":
+            continue
+        folder = name[len(RAW_PREFIX):].split("/", 1)
+        row = {
+            "_id": name,
+            "object": name,
+            "kind": folder[0] if len(folder) > 1 else None,
+            "size_bytes": int(obj.size),
+            "last_modified": obj.last_modified,
+        }
+        meta = minio_client.object_metadata(client, name)
+        row.update({key.replace("-", "_"): value for key, value in sorted(meta.items())})
+        rows.append(row)
+    return rows
+
+
+def build_raw_manifest(db, window, built_at) -> dict:
+    """raw_manifest: list of the raw-layer files in MinIO. If MinIO is down, skip."""
+    try:
+        rows = raw_manifest_rows(minio_client.get_client())
+    except (S3Error, HTTPError, OSError, KeyError) as exc:
+        raise BuilderSkipped(f"MinIO not reachable ({type(exc).__name__}: {exc})") from exc
+    docs = [{**r, "built_at": built_at} for r in rows]
+    return {"raw_manifest": _swap_collection(db, "raw_manifest", docs)}
+
+
 BUILDERS = {
     "sub_issue": build_sub_issue_aggregates,
     "state": build_state_aggregates,
     "response": build_response_aggregates,
     "overview": build_overview,
     "quality": build_quality_reports,
+    "raw_manifest": build_raw_manifest,
 }
 
 

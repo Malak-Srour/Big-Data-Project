@@ -1,7 +1,9 @@
 """Data quality - how many rows survive each layer of the pipeline.
 
 Reads quality_reports (the Spark data-quality reports, copied from MinIO by
-database/aggregates.py), load_runs (MongoDB load history) and agg_overview.
+database/aggregates.py), load_runs (MongoDB load history), agg_overview and
+raw_manifest (list of the files in the MinIO raw layer, also built by
+database/aggregates.py; the page shows a message while it does not exist yet).
 """
 
 from __future__ import annotations
@@ -134,6 +136,27 @@ if require(runs, "MongoDB load runs"):
     download(runs, "load_runs.csv")
     st.caption("Times in UTC. inserted = new complaints, matched/modified = complaints already "
                "in MongoDB (updated), rejected = rows the loader refused.")
+
+# ---------------------------------------------------------------------------
+# Raw layer files (raw_manifest, a list of the objects under MinIO raw/)
+# ---------------------------------------------------------------------------
+st.subheader("Raw layer files")
+raw = load("raw_manifest", sort=[("last_modified", -1)])
+if raw.empty:
+    st.info("The list of raw-layer files is not built yet. It is filled the next time the "
+            "dashboard collections are built (`python -m database.aggregates`, the last step "
+            "of `make pipeline`).")
+else:
+    raw_cols = ["object", "kind", "size_mb", "last_modified", "sha256", "source", "run_id",
+                "source_etag", "source_last_modified"]
+    raw = raw.assign(size_mb=(raw["size_bytes"] / 1_000_000).round(1))
+    raw = raw[[c for c in raw_cols if c in raw]]
+    dataframe(raw)
+    download(raw, "raw_layer_files.csv")
+    st.caption("One row per file in the MinIO raw layer (bucket prefix `raw/`): the bulk "
+               "snapshots (`raw/historical/`, kept as downloaded, with the SHA-256 and HTTP "
+               "headers used for the \"nothing new\" check) and API pages (`raw/api/`). "
+               "size_mb = megabytes (1,000,000 bytes); last_modified in UTC.")
 
 limitations()
 last_updated()

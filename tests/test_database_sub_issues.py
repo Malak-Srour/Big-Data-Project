@@ -1,4 +1,4 @@
-"""Tests for section A (Q1-Q3), the overview and the quality-report copy:
+"""Tests for section A (Q1-Q3), the overview, the quality-report copy and the raw manifest:
 database/queries.py + database/aggregates.py.
 
 They use a separate database `cfpb_test_sub_issues` (dropped at the end) filled with
@@ -13,7 +13,7 @@ from datetime import datetime
 import pytest
 
 from database import aggregates, mongo_client, queries
-from database.aggregates import build_aggregates, copy_quality_reports
+from database.aggregates import build_aggregates, build_raw_manifest, copy_quality_reports
 from tests.fakes import FakeMinio
 
 TEST_DB = "cfpb_test_sub_issues"
@@ -202,6 +202,39 @@ class _DownMinio:
 def test_quality_builder_skipped_when_minio_is_down(db, monkeypatch):
     monkeypatch.setattr(aggregates.minio_client, "get_client", lambda: _DownMinio())
     result = build_aggregates(db)
-    assert result["skipped"] == ["quality"]
-    assert "quality_reports" not in result["built"]
+    assert result["skipped"] == ["quality", "raw_manifest"]
+    assert "quality_reports" not in result["built"] and "raw_manifest" not in result["built"]
     assert result["built"]["agg_overview"] == 1  # the other builders still ran
+
+
+# ---------------------------------------------------------------------------
+# Raw manifest: list of the objects under MinIO raw/ -> MongoDB raw_manifest
+# ---------------------------------------------------------------------------
+
+def test_raw_manifest_lists_raw_objects_with_metadata(db, monkeypatch):
+    monkeypatch.setenv("MINIO_BUCKET", "cfpb")
+    fake = FakeMinio()
+    fake.make_bucket("cfpb")
+    _put(fake, "raw/.keep", b"")  # placeholder: ignored
+    zip_name = "raw/historical/ingest_date=2026-11-28/complaints.csv.zip"
+    fake.put_object("cfpb", zip_name, io.BytesIO(b"zipbytes"), 8, metadata={
+        "sha256": "abc123", "source": "https://example.org/complaints.csv.zip",
+        "run_id": "run1", "source-etag": '"etag-1"'})
+    page = "raw/api/ingest_date=2026-11-28/run_id=run2/page_00001.json"
+    _put(fake, page, b'{"hits": []}')  # API pages are stored without metadata
+    _put(fake, "quality/run_id=run1.json", b"{}")  # other prefix: ignored
+    monkeypatch.setattr(aggregates.minio_client, "get_client", lambda: fake)
+    built_at = datetime(2026, 11, 28, 12, 0)
+
+    assert build_raw_manifest(db, None, built_at) == {"raw_manifest": 2}
+    doc = db["raw_manifest"].find_one({"_id": zip_name})
+    assert doc["kind"] == "historical" and doc["size_bytes"] == 8
+    assert (doc["sha256"], doc["run_id"], doc["source_etag"]) == ("abc123", "run1", '"etag-1"')
+    assert doc["last_modified"] is not None and doc["built_at"] == built_at
+    api = db["raw_manifest"].find_one({"_id": page})
+    assert api["kind"] == "api" and "sha256" not in api
+
+    # Rebuilding replaces the list: an object deleted by retention disappears from it.
+    fake.remove_object("cfpb", page)
+    assert build_raw_manifest(db, None, built_at) == {"raw_manifest": 1}
+    assert db["raw_manifest"].count_documents({}) == 1
