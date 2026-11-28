@@ -1,7 +1,5 @@
 """MinIO helper used by every ingestion / processing step.
 
-Owner: Malak (data acquisition + data engineering).
-
 Thin wrapper around the official `minio` Python SDK. All connection settings come
 from environment variables (loaded from `.env` by docker-compose):
 
@@ -136,6 +134,11 @@ def list_objects(
         obj.object_name
         for obj in client.list_objects(bucket or bucket_name(), prefix=prefix, recursive=recursive)
     ]
+
+
+def remove_object(client: Minio, object_name: str, bucket: str | None = None) -> None:
+    """Delete one object (used by the raw snapshot retention)."""
+    client.remove_object(bucket or bucket_name(), object_name)
 
 
 def object_exists(client: Minio, object_name: str, bucket: str | None = None) -> bool:
