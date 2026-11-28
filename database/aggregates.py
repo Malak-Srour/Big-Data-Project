@@ -13,7 +13,9 @@ Collections (each document also has `window_start`, `window_end`, `built_at`):
     A  agg_sub_issue_*        Zahraa
     B  agg_state              Q4: count + per 100k residents per state       Malak
        agg_state_issue_mix    Q5: issue share state vs national             Malak
-    C  agg_response_*         Malak
+    C  agg_response           Q6: response shares + relief, national + per state  Malak
+       agg_timely             Q7: timely rate overall / per state / per month     Malak
+       agg_response_by_issue  Q8: response shares + relief per issue              Malak
 """
 
 from __future__ import annotations
@@ -55,8 +57,24 @@ def build_state_aggregates(db, window, built_at) -> dict:
 
 
 def build_response_aggregates(db, window, built_at) -> dict:
-    """TODO (Malak): section C collections (Q6-Q8)."""
-    raise NotImplementedError
+    """Section C: agg_response (Q6), agg_timely (Q7), agg_response_by_issue (Q8)."""
+    start, end = window
+    # Q6: one national row (state = None, scope "national") + one row per state.
+    national = {"scope": "national", "state": None, **queries.response_categories(db, start, end)}
+    per_state = [{"scope": "state", **r} for r in queries.responses_by_state(db, start, end)
+                 if r["state"] is not None]
+    # Q7: overall, by state and by month in one collection, told apart by `by`.
+    timely = [{"by": by or "overall", **r}
+              for by in (None, "state", "month")
+              for r in queries.timely_rate(db, start, end, by=by)]
+    return {
+        "agg_response": _replace_collection(
+            db, "agg_response", [national, *per_state], window, built_at),
+        "agg_timely": _replace_collection(db, "agg_timely", timely, window, built_at),
+        "agg_response_by_issue": _replace_collection(
+            db, "agg_response_by_issue", queries.response_by_issue(db, start, end),
+            window, built_at),
+    }
 
 
 BUILDERS = {

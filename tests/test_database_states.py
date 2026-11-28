@@ -92,8 +92,9 @@ def test_issue_mix_top_n(db):
 
 def test_build_aggregates_writes_state_collections(db):
     result = build_aggregates(db)
-    assert result["built"] == {"agg_state": 5, "agg_state_issue_mix": 6}
-    assert set(result["skipped"]) == {"sub_issue", "response"}  # not written yet
+    assert result["built"]["agg_state"] == 5
+    assert result["built"]["agg_state_issue_mix"] == 6
+    assert "state" not in result["skipped"]
     doc = db["agg_state"].find_one({"state": "TX"})
     assert doc["complaints"] == 150 and doc["window_end"] == datetime(2026, 10, 1)
     # Rebuilding replaces the collection instead of adding duplicates.
