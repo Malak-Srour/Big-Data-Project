@@ -1,0 +1,273 @@
+"""Shared helpers for the dashboard pages (MongoDB access, captions, chart styles).
+
+Pages read only the small pre-aggregated collections built by database/aggregates.py,
+never the 1.2M-row `complaints` collection, so every click stays fast.
+
+What is in here:
+    load / require          read one collection; friendly message instead of a traceback
+    page_header, limitations, small_group_note, last_updated   captions every page needs
+    hbar, lines, diverging  the three chart forms we use (magnitude, time, polarity)
+    show, dataframe         draw a chart / a table (with a fallback when pyarrow is broken)
+    table, download         "show as table" + download-as-CSV under a chart
+"""
+
+from __future__ import annotations
+
+import altair as alt
+import pandas as pd
+import streamlit as st
+from pymongo.errors import PyMongoError
+
+from database import mongo_client
+from database.queries import LIMITATIONS_NOTE, MIN_GROUP_SIZE
+
+# Streamlit sends chart data and tables to the browser in Arrow format (pyarrow).
+# In the current dashboard image pyarrow cannot be imported (pyarrow 26 needs NumPy 2,
+# the image pins NumPy 1.26), so we check once and fall back to plain JSON / HTML.
+try:
+    import pyarrow  # noqa: F401  (only checking that it works)
+    ARROW_OK = True
+except ImportError:
+    ARROW_OK = False
+
+# ---------------------------------------------------------------------------
+# Colours (fixed palette; the order of SERIES never changes between charts)
+# ---------------------------------------------------------------------------
+BLUE = "#257de0"        # single-series bars / lines
+ORANGE = "#f47230"      # second series
+GREEN = "#00b894"       # third series
+YELLOW = "#f2a600"      # fourth series
+PINK = "#ee7fac"        # fifth series
+SERIES = [BLUE, ORANGE, GREEN, YELLOW, PINK]
+ABOVE = "#ec4647"       # diverging: above the national value
+BELOW = "#257de0"       # diverging: below the national value
+NEUTRAL = "#9c9c9c"     # zero line / reference line
+
+MONGO_DOWN_MESSAGE = (
+    "MongoDB is not reachable right now, so no data can be shown. "
+    "Try `docker compose start mongodb`, wait a few seconds, then reload the page."
+)
+
+
+# ---------------------------------------------------------------------------
+# MongoDB access
+# ---------------------------------------------------------------------------
+
+@st.cache_resource(show_spinner=False)
+def _db():
+    """One MongoDB connection for the whole app (opened lazily, 3 s timeout)."""
+    return mongo_client.get_database(mongo_client.get_client(timeout_ms=3000))
+
+
+@st.cache_data(ttl=300, show_spinner="Loading from MongoDB...")
+def _fetch(collection: str, query: dict | None, sort: list | None) -> pd.DataFrame:
+    """Read one collection into a DataFrame. Cached for 5 minutes; errors are not cached."""
+    cursor = _db()[collection].find(query or {}, {"_id": 0})
+    if sort:
+        cursor = cursor.sort(sort)
+    return pd.DataFrame(list(cursor))
+
+
+def load(collection: str, query: dict | None = None, sort: list | None = None) -> pd.DataFrame:
+    """Read one aggregate collection. If MongoDB is down: friendly message, page stops."""
+    try:
+        return _fetch(collection, query, sort)
+    except (PyMongoError, OSError, ValueError) as exc:  # down, unreachable, bad settings
+        st.error(f"🔴 {MONGO_DOWN_MESSAGE}")
+        with st.expander("Technical details"):
+            st.code(f"{type(exc).__name__}: {exc}")
+        st.stop()
+
+
+def require(df: pd.DataFrame, what: str) -> bool:
+    """Show a friendly message (no crash) when an aggregate is missing; True if data."""
+    if df.empty:
+        st.info(
+            f"No {what} yet. Build the dashboard collections with "
+            "`docker compose exec pipeline python -m database.aggregates`."
+        )
+        return False
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Captions (date range, limitations, small groups, freshness)
+# ---------------------------------------------------------------------------
+
+def window_text(df: pd.DataFrame) -> str:
+    """'2017-05-01 to 2026-09-30' from the window_start / window_end (exclusive) columns."""
+    start, end = df["window_start"].iloc[0], df["window_end"].iloc[0]
+    last_day = (pd.Timestamp(end) - pd.Timedelta(days=1)).date()
+    return f"{pd.Timestamp(start).date()} to {last_day}"
+
+
+def page_header(title: str, question_ids: str, df: pd.DataFrame | None = None) -> None:
+    """Page title + a caption with the questions answered and the analysis window."""
+    st.title(title)
+    caption = f"Questions {question_ids} · CFPB Consumer Complaint Database, Debt collection"
+    if df is not None and not df.empty and "window_start" in df:
+        caption += f" · Complaints received {window_text(df)}"
+    st.caption(caption)
+
+
+def limitations(extra: str = "") -> None:
+    """The limitations note (metrics.md R6) that every chart section carries."""
+    st.caption(f"⚠️ {LIMITATIONS_NOTE} {extra}".strip())
+
+
+def small_group_note() -> None:
+    """Small-group rule (metrics.md R5)."""
+    st.caption(f"Shares are shown only for groups with at least {MIN_GROUP_SIZE} complaints; "
+               "smaller groups are marked \"too few complaints\".")
+
+
+def _utc(value) -> str:
+    return "unknown" if pd.isna(value) else f"{pd.Timestamp(value):%Y-%m-%d %H:%M} UTC"
+
+
+def last_updated() -> None:
+    """Small caption: when MongoDB was last loaded and when the aggregates were built."""
+    runs = load("load_runs", {"status": "success"}, [("finished_at", -1)])
+    overview = load("agg_overview")
+    loaded = runs["finished_at"].iloc[0] if "finished_at" in runs and len(runs) else None
+    built = overview["built_at"].iloc[0] if "built_at" in overview and len(overview) else None
+    st.caption(f"Data last updated: MongoDB load finished {_utc(loaded)} · "
+               f"dashboard aggregates built {_utc(built)}")
+
+
+# ---------------------------------------------------------------------------
+# Charts. Rules: one blue for a single series (no legend), SERIES order for several
+# series (legend always), red/blue around a grey zero line for above/below.
+# Bars have 4px rounded ends, lines are 2px, every mark has a tooltip.
+# ---------------------------------------------------------------------------
+
+def hbar(df: pd.DataFrame, x: str, y: str, x_title: str, tooltip: list,
+         color: str = BLUE, fmt: str = ",.0f", sort="-x", height_per_bar: int = 34) -> alt.Chart:
+    """Sorted horizontal bar chart, one series (the title names it, so no legend)."""
+    return (
+        alt.Chart(df)
+        .mark_bar(color=color, cornerRadiusEnd=4)
+        .encode(
+            x=alt.X(f"{x}:Q", title=x_title, axis=alt.Axis(format=fmt, grid=True)),
+            y=alt.Y(f"{y}:N", sort=sort, title=None,
+                    axis=alt.Axis(labelLimit=380, labelOverlap=False)),
+            tooltip=tooltip,
+        )
+        .properties(height=max(160, height_per_bar * len(df)))
+    )
+
+
+def lines(df: pd.DataFrame, x: str, y: str, series: str | None, y_title: str,
+          tooltip: list, fmt: str = ",.0f", domain: list | None = None,
+          zero: bool = True) -> alt.Chart:
+    """Line chart over time (x is a date column). `series` = None draws one blue line;
+    otherwise one line per value of `series`, coloured in SERIES order of `domain`."""
+    if series is None:
+        color = alt.value(BLUE)
+    else:
+        color = alt.Color(f"{series}:N", title=None,
+                          scale=alt.Scale(domain=domain, range=SERIES[:len(domain or [])]),
+                          legend=alt.Legend(orient="bottom", columns=1, labelLimit=500))
+    base = alt.Chart(df).encode(
+        x=alt.X(f"{x}:T", title="Month received", axis=alt.Axis(format="%Y", tickCount="year", grid=True)),
+        y=alt.Y(f"{y}:Q", title=y_title, axis=alt.Axis(format=fmt, grid=True),
+                scale=alt.Scale(zero=zero)),
+        color=color,
+        tooltip=tooltip,
+    )
+    # Lines plus invisible points, so the tooltip works anywhere along the line.
+    return (base.mark_line(strokeWidth=2) + base.mark_point(size=40, opacity=0)).properties(
+        height=380)
+
+
+def zero_rule() -> alt.Chart:
+    """Neutral vertical line at x = 0 for diverging bar charts."""
+    return alt.Chart(pd.DataFrame({"x": [0]})).mark_rule(color=NEUTRAL, strokeWidth=1.5).encode(
+        x="x:Q")
+
+
+def diverging(df: pd.DataFrame, x: str, y: str, x_title: str, tooltip: list,
+              labels: tuple[str, str] = ("Above national", "Below national"),
+              fmt: str = "+.1f") -> alt.LayerChart:
+    """Bars left/right of a grey zero line: red = above, blue = below (with legend)."""
+    data = df.copy()
+    data["direction"] = data[x].apply(lambda d: labels[0] if d >= 0 else labels[1])
+    bars = (
+        alt.Chart(data)
+        .mark_bar(cornerRadiusEnd=4)
+        .encode(
+            x=alt.X(f"{x}:Q", title=x_title, axis=alt.Axis(format=fmt, grid=True)),
+            y=alt.Y(f"{y}:N", sort=alt.EncodingSortField(x, order="descending"), title=None,
+                    axis=alt.Axis(labelLimit=380, labelOverlap=False)),
+            color=alt.Color("direction:N", title=None,
+                            scale=alt.Scale(domain=list(labels), range=[ABOVE, BELOW]),
+                            legend=alt.Legend(orient="top")),
+            tooltip=tooltip,
+        )
+    )
+    return (bars + zero_rule()).properties(height=max(160, 34 * len(data)))
+
+
+def _inline_data(spec: dict) -> dict:
+    """Vega-Lite spec with the chart data written inline as JSON (no pyarrow needed).
+
+    Altair puts the data in a top-level "datasets" block, referenced by name. Streamlit
+    converts top-level data to Arrow, so we copy each dataset into the layer that uses
+    it and turn a single chart into a one-layer chart (Vega-Lite draws it the same).
+    """
+    datasets = spec.pop("datasets", {})
+
+    def fill(node):
+        if isinstance(node, dict):
+            data = node.get("data")
+            if isinstance(data, dict) and data.get("name") in datasets:
+                node["data"] = {"values": datasets[data["name"]]}
+            for value in node.values():
+                fill(value)
+        elif isinstance(node, list):
+            for value in node:
+                fill(value)
+
+    fill(spec)
+    if "layer" not in spec:  # single chart -> one layer holding its data, mark and encoding
+        spec["layer"] = [{k: spec.pop(k) for k in ("data", "mark", "encoding", "transform")
+                          if k in spec}]
+    top_data = spec.pop("data", None)
+    if top_data is not None:  # data shared by all layers -> give each layer its own copy
+        for layer in spec["layer"]:
+            layer.setdefault("data", top_data)
+    return spec
+
+
+def show(chart) -> None:
+    """Draw an Altair chart at full width."""
+    if ARROW_OK:
+        st.altair_chart(chart, width="stretch")
+    else:
+        st.vega_lite_chart(_inline_data(chart.to_dict()), width="stretch")
+
+
+def dataframe(df: pd.DataFrame) -> None:
+    """Show a table: interactive st.dataframe, or a plain HTML table without pyarrow."""
+    if ARROW_OK:
+        st.dataframe(df, hide_index=True, width="stretch")
+        return
+    html = df.to_html(index=False, na_rep="–", border=0, justify="left",
+                      float_format=lambda v: f"{v:,.2f}",
+                      formatters={c: "{:,}".format for c in df.select_dtypes("int").columns})
+    st.markdown(f'<div style="max-height:420px;overflow:auto">{html}</div>',
+                unsafe_allow_html=True)
+
+
+def table(df: pd.DataFrame, file_name: str | None = None, label: str = "Show as table") -> None:
+    """The data behind a chart, in an expander, with a download-as-CSV button."""
+    with st.expander(label):
+        dataframe(df)
+        if file_name:
+            download(df, file_name)
+
+
+def download(df: pd.DataFrame, file_name: str) -> None:
+    """Download-as-CSV button for one table."""
+    st.download_button("⬇️ Download as CSV", df.to_csv(index=False).encode("utf-8"),
+                       file_name=file_name, mime="text/csv", key=f"dl_{file_name}")
