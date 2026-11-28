@@ -16,8 +16,9 @@ the end-to-end test uses its own bucket `cfpb-e2e-test`.
 |---|---|---|---|
 | `test_smoke.py` | 7 | MinIO, MongoDB, Spark | MinIO reachable, bucket `cfpb` and its 5 prefixes, upload/list round trip; MongoDB reachable (7.x); Spark reads `sample/sample.csv` with the explicit schema |
 | `test_ingestion_api.py` | 8 | nothing (fake HTTP + `FakeMinio`) | API collector: paging, raw pages saved unchanged, retries/backoff, HTTP 403 → blocked, high-water mark only after success |
-| `test_ingestion_historical.py` | 17 | nothing (fake HTTP + `FakeMinio`) | Historical load / snapshot: HEAD and conditional-GET "nothing new" check, download retries and Range resume, SHA-256 dedupe, retention, local inbox, scan, run logs and high-water mark |
-| `test_ingestion_scheduler.py` | 14 | nothing (steps replaced by fakes) | Step order, stop at first failure, snapshot fallback when collect is blocked, heavy steps skipped when nothing is new, `--force`, next run time |
+| `test_ingestion_historical.py` | 18 | nothing (fake HTTP + `FakeMinio`) | Historical load / snapshot: HEAD and conditional-GET "nothing new" check, download retries and Range resume, SHA-256 dedupe, retention, same-day second file (own name, newest upload wins), local inbox, scan, run logs and high-water mark |
+| `test_ingestion_scheduler.py` | 20 | nothing (steps replaced by fakes, `FakeMinio`) | Step order, stop at first failure, exit codes 3 (blocked, acquisition only) and 4 (quality gate), streamed step output, snapshot fallback when collect is blocked, heavy steps skipped when nothing is new, pending flag after a failed day, `--force`, next run time |
+| `test_processing_job_helpers.py` | 6 | nothing (no JVM started, `FakeMinio`) | Spark job helpers: newest snapshot choice, clean-up of old staging folders, `--sample` guard, exit code 4 |
 | `test_processing_transform.py` | 12 | Spark | Transformations, each validation rule, dedupe, curated columns, reading CSV and API pages, quality report |
 | `test_end_to_end.py` | 2 | Spark (+ MinIO for the second test) | sample → ZIP → historical_load → raw → spark_job → curated / quality, locally and through MinIO + S3A |
 | `test_database_indexes.py` | 5 | MongoDB | Indexes and the `$jsonSchema` validator on `complaints` |
@@ -31,6 +32,6 @@ the end-to-end test uses its own bucket `cfpb-e2e-test`.
 
 `make test-unit` only leaves out `test_smoke.py`. Most of the other files still need MongoDB
 or MinIO (column "Needs"), so run it with the stack up. Only the three `test_ingestion_*.py`
-files run without any service.
+files and `test_processing_job_helpers.py` run without any service.
 
 `sample/*.csv` is the **only** CSV allowed in git.

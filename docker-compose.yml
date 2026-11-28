@@ -98,7 +98,8 @@ services:
     restart: unless-stopped
 
   scheduler:
-    # Same image as `pipeline`; runs the daily batch: API collector -> Spark job -> Mongo loader.
+    # Same image as `pipeline`; runs the daily batch: collect (API; snapshot = bulk file
+    # if the API is blocked) -> process (Spark) -> load (MongoDB) -> aggregate.
     image: cfpb-platform/pipeline:0.1.0
     command: ["python", "-m", "ingestion.scheduler"]
     env_file: .env

@@ -143,13 +143,13 @@ Inside the Docker network the services always use the default ports (e.g. `mongo
 | `make logs` | Follow the logs of all services (Ctrl+C to stop) | `docker compose logs -f --tail=100` |
 | `make ps` | Service status and health | `docker compose ps` |
 | `make test` | Full test suite in the pipeline container | `docker compose exec -T pipeline pytest -v tests` |
-| `make test-unit` | All tests except `test_smoke.py` (see [tests/README.md](tests/README.md): most still need MongoDB/MinIO) | `docker compose exec -T pipeline pytest -v tests --ignore=tests/test_smoke.py` |
+| `make test-unit` | All tests except `test_smoke.py` (see [tests/README.md](tests/README.md): several still need MongoDB/MinIO/Spark, so keep the stack up) | `docker compose exec -T pipeline pytest -v tests --ignore=tests/test_smoke.py` |
 | `make sample` | Rebuild `tests/sample/sample.csv` (5,000 rows). `ZIP=data/complaints.csv.zip` for a local copy | `docker compose exec -T pipeline python ingestion/make_sample.py [data/complaints.csv.zip]` |
 | `make ingest` | Historical load: full ZIP → `raw/historical/` (`ZIP=...` for a local file) | `docker compose exec -T pipeline python -m ingestion.historical_load [data/complaints.csv.zip]` |
 | `make snapshot` | Daily bulk snapshot: CFPB URL (with "nothing new" check), else the local inbox | `docker compose exec -T pipeline python -m ingestion.historical_load` |
 | `make collect` | API collection → `raw/api/` from the high-water mark (`SINCE=YYYY-MM-DD` for a start day) | `docker compose exec -T pipeline python -m ingestion.api_collector [--since YYYY-MM-DD]` |
 | `make process` | Spark job: raw → curated + quarantine + quality report | `docker compose exec -T pipeline python -m processing.spark_job` |
-| `make process-sample` | Spark job on the dev sample only (no API pages) → MinIO curated. **Overwrites the real curated layer** | `docker compose exec -T pipeline python -m processing.spark_job --sample --no-api` |
+| `make process-sample` | Spark job on the dev sample only (no API pages) → local folder `data/local_run/`; the real curated layer is not touched (`--sample` without `--output-base` is refused) | `docker compose exec -T pipeline python -m processing.spark_job --sample --no-api --output-base data/local_run` |
 | `make pipeline` | The daily batch once now: collect (snapshot if blocked) → process → load → aggregate. `FORCE=1` never skips | `docker compose exec -T pipeline python -m ingestion.scheduler --once [--force]` |
 | `make notebook` | Run the analysis notebook top to bottom and save its outputs (~3 min) | `docker compose exec -T pipeline jupyter execute analytics/analysis.ipynb --inplace --timeout=1800` |
 | `make shell` | Bash shell in the pipeline container | `docker compose exec pipeline bash` |
@@ -192,9 +192,9 @@ and notebook section 5.
 | **Dashboard says "No ... yet"** | The aggregate collections are missing: `docker compose exec -T pipeline python -m database.aggregates`. |
 | **API collector: `BLOCKED: API returned HTTP 403`** (exit code 3) | Expected on our network: the CFPB API refuses automated clients. The scheduler uses the **three acquisition routes in order**: (1) API → (2) the official daily bulk file URL (`CFPB_ZIP_URL`; on our network HEAD is refused but GET works) → (3) the **local inbox**: download `complaints.csv.zip` in a browser and save it as `data/complaints.csv.zip` (`CFPB_LOCAL_ZIP`); the next run picks it up. See [ingestion/README.md](ingestion/README.md). |
 | **`collect` fails with "No high-water mark yet"** | The raw layer is empty. Run the historical load first (`make ingest`), or `make collect SINCE=YYYY-MM-DD`. |
-| **`make pipeline` says "skipped: no new data"** | Nothing new arrived since the last snapshot. `make pipeline FORCE=1` runs the heavy steps anyway. |
-| **Spark job: "QUALITY GATE FAILED"** | More than 5% of rows were quarantined. The curated layer was **not** overwritten. Read the report in MinIO `quality/run_id=<id>.json` or on the dashboard "Data quality" page. |
-| **Disk full during Spark or a build** | Free space (at least 15 GB), restart Docker Desktop, optionally `docker builder prune`. Old raw snapshots are deleted automatically (`RAW_SNAPSHOT_KEEP`, default 2), but old unzipped copies in `/tmp/cfpb_stage` are not (see Known limitations). |
+| **`make pipeline` says "skipped: no new data"** | Nothing new arrived since the last snapshot, and no earlier run left new data unprocessed (`state/pipeline_pending.json`). `make pipeline FORCE=1` runs the heavy steps anyway. |
+| **Spark job: "QUALITY GATE FAILED"** (exit code 4, scheduler: `quality_gate_failed`) | More than 5% of rows were quarantined. The curated layer was **not** overwritten. Read the report in MinIO `quality/run_id=<id>.json` or on the dashboard "Data quality" page. |
+| **Disk full during Spark or a build** | Free space (at least 15 GB), restart Docker Desktop, optionally `docker builder prune`. Old raw snapshots are deleted automatically (`RAW_SNAPSHOT_KEEP`, default 2), and so are old unzipped copies in `/tmp/cfpb_stage` (`SPARK_STAGE_DIR`) at the next Spark run. |
 | **A change to `dashboard/common.py` does not show** | Pages reload live, the shared module does not: `docker compose restart dashboard`. |
 
 ## Development sample
@@ -235,9 +235,9 @@ a browser) or `make sample` (streams from CFPB). Offline fallback:
   file becomes a manual step (local inbox).
 - Spark recomputes the whole curated layer on every run (simple and idempotent, but ~12 min).
 - The MongoDB loader only upserts: a complaint that disappears from the source is not deleted.
-- Spark unzips each new snapshot into `/tmp/cfpb_stage/<sha256>/` inside the pipeline
-  container and does not delete old ones. When no Spark job is running,
-  `docker compose exec pipeline rm -rf /tmp/cfpb_stage` frees the space (the folder is also
-  gone when the container is recreated; a plain restart keeps it).
+- `curated/` is overwritten in place (not an atomic swap): a Spark crash during the final
+  write can leave it incomplete until the next good run.
+- No lock between the `scheduler` container and a manual `make pipeline`: do not start one
+  while the other is running.
 - The latest two months are left out of every analysis because they are incomplete
   (`docs/metrics.md` R3).

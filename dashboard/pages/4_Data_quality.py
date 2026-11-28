@@ -21,8 +21,36 @@ st.title("Data quality")
 st.caption("Spark data-quality report of the latest run (raw → curated layer) and the "
            "MongoDB load history. All complaints, no analysis window.")
 
+
+def raw_layer_files() -> None:
+    """Raw layer files (raw_manifest, a list of the objects under MinIO raw/).
+
+    Shown even when there is no quality report yet: the raw files exist before
+    the first Spark run."""
+    st.subheader("Raw layer files")
+    raw = load("raw_manifest", sort=[("last_modified", -1)])
+    if raw.empty:
+        st.info("The list of raw-layer files is not built yet. It is filled the next time the "
+                "dashboard collections are built (`python -m database.aggregates`, the last step "
+                "of `make pipeline`).")
+    else:
+        raw_cols = ["object", "kind", "size_mb", "last_modified", "sha256", "source", "run_id",
+                    "source_etag", "source_last_modified"]
+        raw = raw.assign(size_mb=(raw["size_bytes"] / 1_000_000).round(1))
+        raw = raw[[c for c in raw_cols if c in raw]]
+        dataframe(raw)
+        download(raw, "raw_layer_files.csv")
+        st.caption("One row per file in the MinIO raw layer (bucket prefix `raw/`): the bulk "
+                   "snapshots (`raw/historical/`, kept as downloaded, with the SHA-256 and HTTP "
+                   "headers used for the \"nothing new\" check) and API pages (`raw/api/`). "
+                   "size_mb = megabytes (1,000,000 bytes); last_modified in UTC.")
+
+
 reports = load("quality_reports", sort=[("run_id", -1)])
 if not require(reports, "quality reports"):
+    raw_layer_files()  # still useful before the first quality report
+    limitations()
+    last_updated()
     st.stop()
 
 latest = reports.iloc[0].to_dict()  # newest run first (run_id starts with the timestamp)
@@ -138,25 +166,9 @@ if require(runs, "MongoDB load runs"):
                "in MongoDB (updated), rejected = rows the loader refused.")
 
 # ---------------------------------------------------------------------------
-# Raw layer files (raw_manifest, a list of the objects under MinIO raw/)
+# Raw layer files (at the end of the page, see raw_layer_files above)
 # ---------------------------------------------------------------------------
-st.subheader("Raw layer files")
-raw = load("raw_manifest", sort=[("last_modified", -1)])
-if raw.empty:
-    st.info("The list of raw-layer files is not built yet. It is filled the next time the "
-            "dashboard collections are built (`python -m database.aggregates`, the last step "
-            "of `make pipeline`).")
-else:
-    raw_cols = ["object", "kind", "size_mb", "last_modified", "sha256", "source", "run_id",
-                "source_etag", "source_last_modified"]
-    raw = raw.assign(size_mb=(raw["size_bytes"] / 1_000_000).round(1))
-    raw = raw[[c for c in raw_cols if c in raw]]
-    dataframe(raw)
-    download(raw, "raw_layer_files.csv")
-    st.caption("One row per file in the MinIO raw layer (bucket prefix `raw/`): the bulk "
-               "snapshots (`raw/historical/`, kept as downloaded, with the SHA-256 and HTTP "
-               "headers used for the \"nothing new\" check) and API pages (`raw/api/`). "
-               "size_mb = megabytes (1,000,000 bytes); last_modified in UTC.")
+raw_layer_files()
 
 limitations()
 last_updated()

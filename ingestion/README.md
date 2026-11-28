@@ -53,7 +53,18 @@ How each part behaves:
 * Downloads stream to disk, retry with backoff (`CFPB_DOWNLOAD_ATTEMPTS`), resume with an
   HTTP Range request after a broken connection and are checked against `Content-Length`.
 * After a new upload only the newest `RAW_SNAPSHOT_KEEP` (default 2) snapshots are kept;
-  older ones are deleted and listed in the run log.
+  older ones are deleted and listed in the run log. "Newest" = newest `ingest_date=` folder,
+  then newest upload time (object last-modified), never the name alone.
+* Snapshots are named by UTC day: `raw/historical/ingest_date=YYYY-MM-DD/complaints.csv.zip`.
+  If a **different** file was already uploaded that day, the new one is stored next to it as
+  `complaints-<first 8 hex of its SHA-256>.csv.zip`, so nothing is overwritten.
+* **Catching up after a failed day:** when `collect` or `snapshot` brings new data, the
+  scheduler writes `state/pipeline_pending.json` ("raw layer ahead of the serving layer").
+  It is deleted only when process, load and aggregate all succeeded in one run. While it
+  exists, the heavy steps run even if the next day's file is unchanged. The scheduler run
+  log notes when the flag was found, set, kept or cleared.
+* Each step's output (stdout + stderr) is streamed line by line into the scheduler's output
+  while the step runs, so long steps (Spark, load) never look stuck.
 
 | collect | snapshot (URL, else local inbox) | process, load, aggregate |
 |---|---|---|
@@ -66,12 +77,18 @@ How each part behaves:
 | blocked, fallback off | not run | not run, run failed |
 | failed | not run | not run, run failed |
 
+"skipped (no new data)" does not apply while `state/pipeline_pending.json` exists (see above).
+If `process` ends with the quality gate failed, the run stops with `quality_gate_failed`
+(curated left unchanged, flag kept).
+
 You can also run the snapshot path directly:
 `python -m ingestion.scheduler --once --steps snapshot,process,load,aggregate`
 (or only the step: `make snapshot`; `--no-inbox` disables route 3).
 
 **Exit codes** (`api_collector`, `historical_load`): `0` success (prints `result=unchanged` when
 nothing new), `2` failed, `3` blocked (server refused access and, for `historical_load`, no inbox file).
+The scheduler reads exit `3` as "blocked" only for `collect` / `snapshot`; for the Spark job
+(`process`) exit `4` means "quality gate failed". Any other non-zero exit is "failed".
 
 Rules for this layer:
 - The raw layer stores source data **exactly as received** (no filtering, no cleaning).

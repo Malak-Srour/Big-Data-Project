@@ -64,12 +64,12 @@ between them, so do not start `make pipeline` close to `PIPELINE_RUN_AT`.
 
 | Layer | Location | Format | Written by | Content |
 |---|---|---|---|---|
-| Raw (bulk) | `cfpb/raw/historical/ingest_date=YYYY-MM-DD/complaints.csv.zip` | ZIP, as downloaded | `historical_load.py` | Whole CFPB database (all products). Object metadata: `sha256`, `source`, `run_id`, and for URL downloads `source-etag`, `source-last-modified`, `source-content-length`. Only the newest `RAW_SNAPSHOT_KEEP` (default 2) are kept |
+| Raw (bulk) | `cfpb/raw/historical/ingest_date=YYYY-MM-DD/complaints.csv.zip` (a second, different file on the same day: `complaints-<sha8>.csv.zip`) | ZIP, as downloaded | `historical_load.py` | Whole CFPB database (all products). Object metadata: `sha256`, `source`, `run_id`, and for URL downloads `source-etag`, `source-last-modified`, `source-content-length`. Only the newest `RAW_SNAPSHOT_KEEP` (default 2) are kept |
 | Raw (API) | `cfpb/raw/api/ingest_date=YYYY-MM-DD/run_id=<id>/page_00001.json` | JSON, exact bytes of each response | `api_collector.py` | 100 records per page, one day at a time |
 | Curated | `cfpb/curated/complaints/year=YYYY/month=M/` | Parquet | `spark_job.py` | Debt collection only, typed, cleaned, one row per `complaint_id` (contract: `processing/schema.py` `CURATED_SCHEMA`) |
 | Quarantine | `cfpb/quarantine/run_id=<id>/` | Parquet | `spark_job.py` | Rejected rows + `reason` (only written when there are rejected rows) |
 | Quality | `cfpb/quality/run_id=<id>.json` | JSON | `spark_job.py` (`processing/quality.py`) | Data-quality report per Spark run |
-| State | `cfpb/state/high_water_mark.json`, `cfpb/state/run_logs/<step>/<run_id>.json` | JSON | `ingestion/common/state.py` | Latest `date_received` already in the raw layer; one run log per run of `historical_load`, `api_collector`, `spark_job` and `scheduler` |
+| State | `cfpb/state/high_water_mark.json`, `cfpb/state/run_logs/<step>/<run_id>.json`, `cfpb/state/pipeline_pending.json` | JSON | `ingestion/common/state.py`, `ingestion/scheduler.py` | Latest `date_received` already in the raw layer; one run log per run of `historical_load`, `api_collector`, `spark_job` and `scheduler`; the pending flag exists while new raw data has not yet gone through process + load + aggregate |
 | Serving | MongoDB database `cfpb` | Documents | `load_mongo.py`, `aggregates.py` | See below |
 
 The MongoDB loader and the aggregate builder do not write MinIO run logs; the loader records
@@ -128,7 +128,8 @@ Every Debt collection row is checked by the rules in `processing/transform.py`
 `unknown_state`). Failing rows go to `quarantine/` with all failed reasons. If more than
 **5%** of the rows are quarantined (`--max-quarantine-share`, default 0.05), the job writes
 the quality report and the quarantine, but **does not overwrite `curated/`** (the previous
-good version stays) and ends with exit code 3. Last real run: 1,906 of 1,243,359 rows
+good version stays) and ends with exit code 4 (the scheduler records `quality_gate_failed`
+and stops the run). Last real run: 1,906 of 1,243,359 rows
 quarantined (0.15%), gate passed.
 
 ## The daily incremental run
@@ -136,7 +137,8 @@ quarantined (0.15%), gate passed.
 The `scheduler` service wakes up at `PIPELINE_RUN_AT` and runs `PIPELINE_STEPS`
 (default `collect,process,load,aggregate`). Each step is a separate process
 (`python -m ...`), so Spark gets a fresh JVM each time. `make pipeline` runs the same thing
-once, immediately, in the `pipeline` container.
+once, immediately, in the `pipeline` container. Each step's output is streamed line by line
+into the scheduler's log while it runs.
 
 ```mermaid
 sequenceDiagram
@@ -172,9 +174,12 @@ sequenceDiagram
             H-->>S: succeeded / unchanged / blocked (no inbox file)
         end
     end
-    alt nothing new (no ingestion step "succeeded") and no --force
+    opt an ingestion step succeeded (new raw data)
+        S->>M: write state/pipeline_pending.json
+    end
+    alt nothing new, no state/pipeline_pending.json and no --force
         S->>S: process, load, aggregate = skipped (reason in the run log)
-    else new data
+    else new data (or pending from an earlier failed run)
         S->>K: process
         K->>M: read newest snapshot + all API pages
         K->>M: quality/, quarantine/, curated/ (if gate passed)
@@ -185,6 +190,7 @@ sequenceDiagram
         A->>D: read complaints, swap agg_* collections
         A->>M: read quality/ and the raw/ object list
         A->>D: quality_reports, raw_manifest
+        S->>M: all three succeeded: delete state/pipeline_pending.json
     end
     S->>M: state/run_logs/scheduler/<run_id>.json
 ```
@@ -202,6 +208,16 @@ Outcome table (default steps, "snapshot" = URL, else local inbox):
 | blocked, fallback off | not run | not run | failed |
 | failed | not run | not run | failed |
 
+"Skipped" never happens while `state/pipeline_pending.json` exists: the scheduler writes it
+when `collect` or `snapshot` brings new data and deletes it only when process, load and
+aggregate all succeeded in one run. So if a heavy step fails on a day with a new file, the
+next run catches up even if its file is unchanged.
+
+Same-day uploads: a second, different snapshot on the same UTC day is stored as
+`ingest_date=YYYY-MM-DD/complaints-<sha8>.csv.zip`. "Newest snapshot" (Spark input,
+retention, the next "nothing new" check) = newest `ingest_date=` folder, then newest
+upload time.
+
 Measured on our network (2026-11-28): the API answers 403 to every request; the bulk file
 host answers 403 to HEAD but 200 to GET, so the daily run works automatically through the
 bulk file (~373 MB when the file changed). The "nothing new" check is then done on the
@@ -209,21 +225,25 @@ headers of the conditional GET, before the body is read.
 
 ## Failure and retry behaviour per step
 
-The scheduler stops at the first step that ends `failed` or `blocked`; later steps do not
-run. One failed day does not stop the scheduler loop: the next try is the next day at
-`PIPELINE_RUN_AT` (there is no retry on the same day; run `make pipeline` by hand).
+The scheduler stops at the first step that ends `failed`, `blocked` or
+`quality_gate_failed`; later steps do not run. Exit codes as read by the scheduler: `3` =
+`blocked` (only from `collect` / `snapshot`), `4` = `quality_gate_failed` (only from
+`process`), any other non-zero = `failed`. One failed day does not stop the scheduler
+loop: the next try is the next day at `PIPELINE_RUN_AT` (there is no retry on the same
+day; run `make pipeline` by hand).
 
 | Step | Retries | On failure |
 |---|---|---|
 | `collect` | Network errors, HTTP 429 and 5xx: up to 5 attempts, exponential backoff (2 s, 4 s, ...), honours `Retry-After` | HTTP 403 → exit 3 "blocked" (never retried, client never disguised). Other HTTP status or no high-water mark → exit 2. The high-water mark moves **only** when the whole run succeeded. Pages saved before the error stay in `raw/api/` and are deduplicated later |
 | `snapshot` | Network errors, 429 and 5xx: `CFPB_DOWNLOAD_ATTEMPTS` (default 5) attempts, backoff 5 s, 10 s, ...; after a broken connection the next attempt asks only for the missing bytes (HTTP Range + If-Range); size checked against Content-Length | URL refused or failed → local inbox file. No inbox file → exit 3 (blocked) or 2 (failed). Nothing is uploaded, nothing is deleted |
-| `process` | none | Exception → non-zero exit, curated layer of the last good run stays. Quality gate failed → exit 3, curated not overwritten |
+| `process` | none | Exception → non-zero exit, curated layer of the last good run stays. Quality gate failed → exit 4 (`quality_gate_failed`), curated not overwritten. The unzipped snapshot is kept in `SPARK_STAGE_DIR/<sha256>/` for the next run; older staging folders are deleted |
 | `load` | none | Batches of 1,000 upserts, `ordered=False`: one bad document does not stop the batch. Documents refused by the validator → status `partial`, exit 1. Any error → `load_runs` document with status `failed` |
 | `aggregate` | none | Builders that need MinIO (`quality`, `raw_manifest`) are skipped with a message if MinIO is down; the others still run. Any other error stops the step |
 
 Every MinIO-side step writes a run log with status `succeeded` / `failed` and the error
 (`state/run_logs/<step>/<run_id>.json`). The scheduler's own run log lists each step's
-result and the notes (fallback used, steps skipped and why).
+result and the notes (fallback used, steps skipped and why, pending flag found / set /
+kept / cleared).
 
 ## Idempotency (safe to re-run)
 
@@ -235,9 +255,14 @@ result and the notes (fallback used, steps skipped and why).
 | MongoDB load | `ReplaceOne(..., upsert=True)` on `_id` = `complaint_id`: a second load of the same data inserts nothing. Indexes and validator are created idempotently |
 | Aggregates | Each collection is built in `<name>__tmp` and renamed over the old one (`dropTarget=True`), so readers never see a half-built collection. `quality_reports` is upserted on run id |
 
-Known limitations: the loader never deletes a complaint that disappeared from the curated
-layer; `curated/` is overwritten in place (not an atomic swap), so a Spark crash in the
-middle of the final write can leave it incomplete until the next good run.
+Known limitations:
+
+- `curated/` is overwritten in place (not an atomic swap), so a Spark crash in the middle
+  of the final write can leave it incomplete until the next good run.
+- The loader only upserts: it never deletes a complaint that disappeared from the curated
+  layer.
+- There is no lock between the `scheduler` container and a manual `make pipeline` (or
+  `make process`) in the `pipeline` container: do not start one while the other runs.
 
 ## Design decisions
 

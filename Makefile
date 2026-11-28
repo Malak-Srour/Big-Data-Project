@@ -43,7 +43,7 @@ ps: ## Show service status and health
 test: ## Run the test suite inside the pipeline container
 	$(PIPELINE) pytest -v tests
 
-test-unit: ## Run only the fast unit tests (no MinIO/MongoDB needed)
+test-unit: ## All tests except test_smoke.py (several still need MongoDB/MinIO/Spark: stack up)
 	$(PIPELINE) pytest -v tests --ignore=tests/test_smoke.py
 
 sample: ## Rebuild tests/sample/sample.csv (5,000 Debt collection rows) from the CFPB ZIP
@@ -61,8 +61,8 @@ collect: ## Incremental API collection -> raw/api/ (from the high-water mark, or
 process: ## Spark job: raw -> curated + quarantine + quality report (MinIO)
 	$(PIPELINE) python -m processing.spark_job
 
-process-sample: ## Spark job on tests/sample/sample.csv -> MinIO curated (dev run)
-	$(PIPELINE) python -m processing.spark_job --sample --no-api
+process-sample: ## Spark job on tests/sample/sample.csv -> local data/local_run/ (real curated layer untouched)
+	$(PIPELINE) python -m processing.spark_job --sample --no-api --output-base data/local_run
 
 pipeline: ## Run the daily batch once now: collect (snapshot if blocked) -> process -> load -> aggregate (FORCE=1)
 	$(PIPELINE) python -m ingestion.scheduler --once $(if $(FORCE),--force)
