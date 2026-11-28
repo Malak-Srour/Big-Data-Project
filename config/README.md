@@ -13,6 +13,7 @@ Settings in `.env.example`, by group:
 |---|---|
 | MinIO | `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD` (min. 8 characters), `MINIO_BUCKET`, `MINIO_ENDPOINT`, `MINIO_SECURE`, host ports `MINIO_API_PORT`, `MINIO_CONSOLE_PORT` |
 | MongoDB | `MONGO_INITDB_ROOT_USERNAME`, `MONGO_INITDB_ROOT_PASSWORD`, `MONGO_HOST`, `MONGO_PORT`, `MONGO_DB`, host port `MONGO_HOST_PORT` |
+| MongoDB loader | `LOAD_MAX_DELETE_SHARE` (default 0.01: the sync may delete at most 1% of `complaints` in one load, otherwise it deletes nothing and fails) |
 | Dashboard | `DASHBOARD_PORT` (host port, default 8501) |
 | CFPB source | `CFPB_ZIP_URL`, `CFPB_API_URL`, `CFPB_PRODUCT`, `CFPB_API_OVERLAP_DAYS` (default 3), `CFPB_DOWNLOAD_ATTEMPTS` (5), `RAW_SNAPSHOT_KEEP` (2), `CFPB_LOCAL_ZIP` (local inbox, default `data/complaints.csv.zip`) |
 | Scheduler | `PIPELINE_RUN_AT` (UTC `HH:MM`, default 02:00), `PIPELINE_STEPS` (default `collect,process,load,aggregate`), `PIPELINE_SNAPSHOT_FALLBACK` (`true`) |

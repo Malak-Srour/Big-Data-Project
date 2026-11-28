@@ -9,13 +9,18 @@ Behaviour:
     2. Upsert into collection `complaints` with _id = complaint_id
        (idempotent: re-running a load never creates duplicates).              (Z3 - done)
     3. Create indexes and the schema validator (see `create_indexes`).        (Z2 - done)
-    4. Record the load (counts, duration) in collection `load_runs`.          (Z3 - done)
+    4. Sync: after a successful full load from the curated layer, delete the
+       complaints that were not in this load (CFPB removed them), with a
+       safety limit (see `remove_stale`).
+    5. Record the load (counts, deletes, duration) in collection `load_runs`. (Z3 - done)
 
 The pre-aggregated dashboard collections (agg_*) are NOT built here: that is a
 separate step of the daily batch, `python -m database.aggregates` (see that module).
 `build_aggregates` below is only a thin wrapper around it.
-Known limitation: the load only upserts. A complaint that disappears from the
-curated layer is not deleted from MongoDB.
+After a curated load, `complaints` holds exactly the curated rows: every upsert
+stamps `_meta.load_run_id` with the current run id, so a document with an older
+run id was not in this load and is deleted (unless that would delete more than
+LOAD_MAX_DELETE_SHARE of the collection: then nothing is deleted and the run fails).
 
 Document shape (collection `complaints`):
     {
@@ -34,6 +39,8 @@ Document shape (collection `complaints`):
 from __future__ import annotations
 
 import argparse
+import os
+import time
 import uuid
 from datetime import date, datetime, timezone
 
@@ -273,6 +280,52 @@ def load_complaints(db: Database, documents) -> dict:
     return stats
 
 
+# ---------------------------------------------------------------------------
+# Sync: remove complaints that are no longer in the curated layer
+# ---------------------------------------------------------------------------
+# Every document written by this load carries _meta.load_run_id = run id of this
+# load (to_document). After a complete load, a document with ANY other run id was
+# not in the curated layer this time: CFPB removed it from its file. We delete it,
+# so MongoDB holds exactly the curated rows.
+#
+# Safety limit: if the read was broken or incomplete (e.g. half the Parquet files
+# missing), almost every document would look "stale". So when the stale documents
+# are more than LOAD_MAX_DELETE_SHARE of the collection (default 1%), we delete
+# NOTHING and the run fails, so a person can look at it first.
+#
+# No index on _meta.load_run_id, on purpose: every load rewrites that field on
+# EVERY document, so such an index would be fully rewritten on each load (slower
+# upserts) only to speed up one query per load. One collection scan per load is
+# cheap enough: the count took ~3 s on 1.25M documents when the data was in memory,
+# ~36 s when it was read from disk; the whole sync took 18.7 s in the real load of
+# 2026-11-28 (see docs/performance.md).
+
+DEFAULT_MAX_DELETE_SHARE = 0.01
+
+
+def max_delete_share() -> float:
+    """Share of the collection the sync may delete in one load (env LOAD_MAX_DELETE_SHARE)."""
+    return float(os.environ.get("LOAD_MAX_DELETE_SHARE", DEFAULT_MAX_DELETE_SHARE))
+
+
+def remove_stale(db: Database, run_id: str, max_share: float) -> dict:
+    """Delete the complaints not written by load `run_id`, unless there are too many.
+
+    Returns {"stale_found", "deleted", "blocked", "scan_s"}.
+    """
+    stale_filter = {"_meta.load_run_id": {"$ne": run_id}}
+    started = time.monotonic()
+    total = db[COMPLAINTS].estimated_document_count()  # from metadata, instant
+    stale = db[COMPLAINTS].count_documents(stale_filter)  # one collection scan
+    result = {"stale_found": stale, "deleted": 0, "blocked": False}
+    if stale > max_share * total:
+        result["blocked"] = True  # too many: probably a broken read -> delete nothing
+    elif stale > 0:
+        result["deleted"] = db[COMPLAINTS].delete_many(stale_filter).deleted_count
+    result["scan_s"] = round(time.monotonic() - started, 1)
+    return result
+
+
 def build_aggregates(db) -> dict:
     """(Re)build the pre-aggregated dashboard collections: see database/aggregates.py."""
     from database.aggregates import build_aggregates as _build
@@ -298,6 +351,25 @@ def run_load(db: Database, spark, source: str = "curated") -> dict:
         documents = (to_document(r.asDict(), run_id, started_at) for r in df.toLocalIterator())
         run.update(load_complaints(db, documents))
         run["status"] = "success" if run["rejected"] == 0 else "partial"
+        run.update(stale_found=None, deleted=0)  # stays like this when we do not sync
+
+        # Sync only after a complete curated load: every row read was written.
+        # Never for the sample (it is not the full dataset) or after rejections.
+        complete = run["rejected"] == 0 and run["rows_read"] == run["inserted"] + run["matched"]
+        if source == "curated" and complete:
+            share = max_delete_share()
+            sync = remove_stale(db, run_id, share)
+            run.update(stale_found=sync["stale_found"], deleted=sync["deleted"],
+                       sync_scan_s=sync["scan_s"])  # seconds for the count + delete
+            if sync["blocked"]:
+                run["status"] = "partial"
+                run["message"] = (
+                    f"sync blocked: {sync['stale_found']} complaints were not in this load, "
+                    f"more than LOAD_MAX_DELETE_SHARE={share} of the collection. Nothing was "
+                    f"deleted; check the curated layer (or raise the limit) and load again."
+                )
+        elif source == "curated":
+            run["message"] = "sync skipped: not every row was written"
     except Exception as exc:
         run.update(status="failed", error=f"{type(exc).__name__}: {exc}")
         raise
@@ -331,9 +403,12 @@ def main(argv: list[str] | None = None) -> int:
         spark.stop()
     print(
         f"[load_mongo] {run['status']}: read {run['rows_read']}, inserted {run['inserted']}, "
-        f"updated {run['modified']}, rejected {run['rejected']} in {run['duration_s']}s "
-        f"(run {run['_id']})"
+        f"updated {run['modified']}, rejected {run['rejected']}, "
+        f"stale {run.get('stale_found')}, deleted {run.get('deleted', 0)} "
+        f"in {run['duration_s']}s (run {run['_id']})"
     )
+    if run.get("message"):
+        print(f"[load_mongo] {run['message']}")
     return 0 if run["status"] == "success" else 1
 
 

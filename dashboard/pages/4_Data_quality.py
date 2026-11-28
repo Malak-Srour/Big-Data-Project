@@ -158,12 +158,15 @@ st.subheader("History of MongoDB loads")
 runs = load("load_runs", sort=[("started_at", -1)])
 if require(runs, "MongoDB load runs"):
     wanted = ["started_at", "finished_at", "status", "source", "rows_read", "inserted",
-              "matched", "modified", "rejected", "duration_s"]
+              "matched", "modified", "rejected", "stale_found", "deleted", "duration_s",
+              "message"]
     runs = runs[[c for c in wanted if c in runs]]
     dataframe(runs)
     download(runs, "load_runs.csv")
     st.caption("Times in UTC. inserted = new complaints, matched/modified = complaints already "
-               "in MongoDB (updated), rejected = rows the loader refused.")
+               "in MongoDB (updated), rejected = rows the loader refused, "
+               "deleted = complaints removed because they are no longer in the curated layer "
+               "(stale_found = how many were found).")
 
 # ---------------------------------------------------------------------------
 # Raw layer files (at the end of the page, see raw_layer_files above)
