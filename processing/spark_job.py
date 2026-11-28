@@ -3,13 +3,18 @@
 Runs in Spark LOCAL mode inside the pipeline container:
 
     python -m processing.spark_job                  # full run: MinIO raw -> MinIO curated
-    python -m processing.spark_job --sample         # dev run on tests/sample/sample.csv -> MinIO
-    python -m processing.spark_job --sample --output-base data/local_run   # no MinIO at all
+    python -m processing.spark_job --sample --no-api --output-base data/local_run   # dev run, no MinIO
+
+    `--sample` without `--output-base` is refused (exit 2): it would replace the real
+    curated layer in MinIO with the 5,000 sample rows. Add --allow-overwrite-curated
+    only if that is really what you want.
 
 Inputs
-  * historical: the newest  raw/historical/ingest_date=*/complaints.csv.zip
-    (downloaded and unzipped to a local staging folder, cached by SHA-256,
-    because Spark cannot read inside a ZIP)
+  * historical: the newest  raw/historical/ingest_date=*/complaints*.csv.zip
+    (newest ingest_date folder, then newest upload time; downloaded and unzipped to
+    a local staging folder STAGE_DIR/<sha256>/, because Spark cannot read inside a
+    ZIP. The folder is reused while the snapshot is unchanged; older staging
+    folders are deleted to save disk space)
   * api:        every       raw/api/ingest_date=*/run_id=*/page_*.json
 
 Outputs (base = s3a://cfpb by default)
@@ -24,6 +29,13 @@ Design choices
     duplicates between the historical file and overlapping API pages are removed.
   * Quality gate: if more than 5 % of Debt collection rows are quarantined, the
     curated layer is NOT overwritten (the previous good version stays) and the run fails.
+
+Exit codes:
+    0  success
+    2  bad arguments (e.g. --sample towards the real bucket without --allow-overwrite-curated)
+    4  quality gate failed (curated layer left unchanged); the scheduler records
+       "quality_gate_failed" and stops the run
+    1  any other error (Python traceback)
 """
 
 from __future__ import annotations
@@ -32,6 +44,8 @@ import argparse
 import json
 import os
 import re
+import shutil
+import sys
 import zipfile
 from datetime import datetime, timezone
 from functools import reduce
@@ -55,6 +69,7 @@ SAMPLE_CSV = Path(__file__).resolve().parents[1] / "tests" / "sample" / "sample.
 HISTORICAL_PREFIX = "raw/historical/"
 API_PREFIX = "raw/api/"
 CURATED_PATH = "curated/complaints"
+EXIT_QUALITY_GATE = 4  # read by ingestion/scheduler.py
 
 
 class QualityGateError(RuntimeError):
@@ -135,11 +150,34 @@ def read_api(spark: SparkSession, base: str) -> DataFrame:
 
 
 def latest_historical_object(client) -> str | None:
-    """Newest raw historical ZIP (object names sort by ingest_date)."""
-    from ingestion.common import minio_client
+    """Newest raw historical ZIP: newest ingest_date folder, then newest upload time.
 
-    zips = [n for n in minio_client.list_objects(client, prefix=HISTORICAL_PREFIX) if n.endswith(".zip")]
-    return max(zips) if zips else None
+    Same rule as the snapshot step (ingestion.historical_load.newest_snapshot), so a
+    second upload on the same day (complaints-<sha8>.csv.zip) is the one picked.
+    """
+    from ingestion.historical_load import newest_snapshot
+
+    return newest_snapshot(client)
+
+
+def clean_old_stages(keep: Path) -> list[Path]:
+    """Delete the other staging folders under STAGE_DIR (each one is several GB).
+
+    Only folders that look like ours are touched: a 64-hex SHA-256 name, or the
+    "ingest_date=..." fallback name. A failed delete is logged, never fatal.
+    """
+    removed = []
+    for folder in STAGE_DIR.iterdir():
+        ours = re.fullmatch(r"[0-9a-f]{64}|ingest_date=[0-9-]+", folder.name)
+        if folder == keep or not folder.is_dir() or not ours:
+            continue
+        try:
+            shutil.rmtree(folder)
+            removed.append(folder)
+            print(f"[spark_job] removed old staging folder {folder}")
+        except OSError as exc:
+            print(f"[spark_job] could not remove old staging folder {folder}: {exc}")
+    return removed
 
 
 def stage_historical(client, object_name: str) -> tuple[Path, dict]:
@@ -158,6 +196,10 @@ def stage_historical(client, object_name: str) -> tuple[Path, dict]:
             (folder / member).rename(folder / "complaints.csv")
         zip_path.unlink()
         marker.write_text(object_name)
+    try:
+        clean_old_stages(keep=folder)
+    except OSError as exc:  # never fail the job because of the clean-up
+        print(f"[spark_job] staging clean-up skipped: {exc}")
     return folder / "complaints.csv", meta
 
 
@@ -265,11 +307,20 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Raw -> curated Spark job (local mode).")
     parser.add_argument("--sample", action="store_true", help="use tests/sample/sample.csv as the only input")
     parser.add_argument("--input-csv", help="use this local CSV as the historical input")
-    parser.add_argument("--output-base", default=DEFAULT_OUTPUT_BASE,
-                        help="s3a://cfpb (default) or a local folder, e.g. data/local_run")
+    parser.add_argument("--output-base", default=None,
+                        help=f"{DEFAULT_OUTPUT_BASE} (default) or a local folder, e.g. data/local_run")
+    parser.add_argument("--allow-overwrite-curated", action="store_true",
+                        help="with --sample: allow writing the sample to the real MinIO curated layer")
     parser.add_argument("--no-api", action="store_true", help="ignore raw API pages")
     parser.add_argument("--max-quarantine-share", type=float, default=quality.DEFAULT_MAX_QUARANTINE_SHARE)
     args = parser.parse_args(argv)
+    if args.sample and args.output_base is None and not args.allow_overwrite_curated:
+        print("[spark_job] REFUSED: --sample without --output-base would replace the real curated "
+              f"layer ({DEFAULT_OUTPUT_BASE}/{CURATED_PATH}) with the 5,000 sample rows. "
+              "Use --output-base data/local_run (as `make process-sample` does), or add "
+              "--allow-overwrite-curated if you really want that.", file=sys.stderr)
+        return 2
+    args.output_base = args.output_base or DEFAULT_OUTPUT_BASE
 
     input_csv = str(SAMPLE_CSV) if args.sample else args.input_csv
     use_minio = args.output_base.startswith("s3a://")
@@ -292,7 +343,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.max_quarantine_share)
     except QualityGateError as exc:
         print(f"[spark_job] QUALITY GATE FAILED: {exc}")
-        return 3
+        return EXIT_QUALITY_GATE
     finally:
         spark.stop()
     return 0
