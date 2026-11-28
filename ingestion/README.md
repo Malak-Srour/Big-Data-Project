@@ -1,15 +1,77 @@
 # ingestion/
 
-**Purpose:** get CFPB complaint data into the MinIO **raw layer**, unchanged, with run logs.
-**Owner:** Malak (data acquisition lead)
+**Purpose:** get CFPB complaint data into the MinIO **raw layer**, unchanged, with run logs, and run the daily batch.
 
 | File | Status | What it does |
 |---|---|---|
-| `common/minio_client.py` | ✅ working | MinIO helper: connect, create bucket, upload (file/bytes), download, list |
+| `common/minio_client.py` | ✅ working | MinIO helper: connect, create bucket, upload (file/bytes), download, list, remove |
+| `common/state.py` | ✅ working | Run ids, run logs and the high-water mark in `cfpb/state/` |
 | `make_sample.py` | ✅ working | Streams the full CFPB ZIP (or a local ZIP/CSV) and writes the first 5,000 `Debt collection` rows to `tests/sample/sample.csv` |
 | `make_synthetic_sample.py` | ✅ working | Offline fallback: deterministic **synthetic** sample with the exact CFPB columns (fictitious companies) |
-| `historical_load.py` | 🚧 placeholder | One-off load of `complaints.csv.zip` into `cfpb/raw/historical/` |
-| `api_collector.py` | 🚧 placeholder | Scheduled incremental pulls from the CFPB API into `cfpb/raw/api/`, driven by a high-water mark in `cfpb/state/` |
+| `historical_load.py` | ✅ working | Full `complaints.csv.zip` (batch load, and the daily `snapshot` step) into `cfpb/raw/historical/` |
+| `api_collector.py` | ✅ working | Incremental pulls from the CFPB search API into `cfpb/raw/api/`, driven by the high-water mark |
+| `scheduler.py` | ✅ working | Daily batch: collect (or snapshot) -> process -> load -> aggregate |
+
+## Batch + scheduled incremental ingestion
+
+* **Batch:** `make ingest` lands the full history (`historical_load.py`).
+* **Scheduled incremental:** the `scheduler` service runs the pipeline every day at `PIPELINE_RUN_AT` (UTC).
+  The new data is looked for along **three routes, in this order**:
+  1. **API** (`collect`): the CFPB search API, for the days after the high-water mark.
+  2. **Bulk file URL** (`snapshot`, only if the API is blocked and `PIPELINE_SNAPSHOT_FALLBACK=true`):
+     CFPB's official daily `complaints.csv.zip` (the whole database, republished every day).
+     Same data as the API, but a much larger download. The Spark job recomputes from the
+     newest snapshot and deduplicates on `complaint_id`, so a newer snapshot is a correct update.
+  3. **Local inbox** (inside `snapshot`, only if the URL is blocked or fails): a copy of
+     `complaints.csv.zip` downloaded by hand in a browser to `CFPB_LOCAL_ZIP`
+     (default `data/complaints.csv.zip`). It is loaded exactly like `make ingest ZIP=...`.
+     The run log records `source_used` (`url` / `local_inbox`), `url_blocked` and the
+     file's modification time (`inbox_modified_at`).
+
+**Honest status on our network** (measured 2026-11-28, honest User-Agent
+`cfpb-debt-collection-student-project/0.1 (university coursework)`, never disguised):
+* route 1, the API: **HTTP 403** for every request -> the collector ends blocked;
+* route 2, the bulk file: **HEAD -> 403, GET -> 200** (about 373 MB, with `ETag`, `Last-Modified`,
+  `Accept-Ranges`). So the daily run works fully automatically through route 2. Because HEAD is
+  refused, the "nothing new" check is done on the headers of a conditional GET, before any of the
+  body is downloaded;
+* route 3, the local inbox, is the safety net if the file host starts refusing GET too. Then the
+  schedule and the incremental logic (high-water mark, change detection, skipping unchanged days,
+  retention, dedupe) still run every day, but **getting a new file becomes a manual step**:
+  download `complaints.csv.zip` in a browser into `data/`, and the next daily run picks it up.
+
+How each part behaves:
+* The collector ends **blocked** (exit code 3) on HTTP 403.
+* `snapshot` first sends a **HEAD** request and compares `ETag` / `Last-Modified` /
+  `Content-Length` with the values stored on the newest raw snapshot. If HEAD is refused, the GET
+  is conditional (`If-None-Match` / `If-Modified-Since`) and its headers are compared before the
+  body is read. Unchanged -> no download. Without such headers (or for the inbox file) the SHA-256
+  is compared with the raw layer instead.
+* When nothing new arrived, the scheduler **skips** process / load / aggregate that day
+  (~40 minutes of CPU saved; `--force` / `make pipeline FORCE=1` runs them anyway). An old inbox
+  file identical to the newest snapshot gives "unchanged", not an error.
+* Downloads stream to disk, retry with backoff (`CFPB_DOWNLOAD_ATTEMPTS`), resume with an
+  HTTP Range request after a broken connection and are checked against `Content-Length`.
+* After a new upload only the newest `RAW_SNAPSHOT_KEEP` (default 2) snapshots are kept;
+  older ones are deleted and listed in the run log.
+
+| collect | snapshot (URL, else local inbox) | process, load, aggregate |
+|---|---|---|
+| succeeded | not run | run |
+| unchanged (no pages) | not run | skipped (no new data), unless `--force` |
+| blocked | succeeded (new file from URL or inbox) | run |
+| blocked | unchanged (same file from URL or inbox) | skipped (no new data), unless `--force` |
+| blocked | blocked (URL refused, no inbox file) | not run, run failed |
+| blocked | failed | not run, run failed |
+| blocked, fallback off | not run | not run, run failed |
+| failed | not run | not run, run failed |
+
+You can also run the snapshot path directly:
+`python -m ingestion.scheduler --once --steps snapshot,process,load,aggregate`
+(or only the step: `make snapshot`; `--no-inbox` disables route 3).
+
+**Exit codes** (`api_collector`, `historical_load`): `0` success (prints `result=unchanged` when
+nothing new), `2` failed, `3` blocked (server refused access and, for `historical_load`, no inbox file).
 
 Rules for this layer:
 - The raw layer stores source data **exactly as received** (no filtering, no cleaning).

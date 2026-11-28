@@ -9,14 +9,16 @@ PIPELINE := $(COMPOSE) exec -T pipeline
 ZIP ?=
 # Optional first day for `make collect`, e.g. `make collect SINCE=2025-11-01`
 SINCE ?=
+# Optional: `make pipeline FORCE=1` runs process/load/aggregate even if nothing new arrived
+FORCE ?=
 
 .DEFAULT_GOAL := help
 .PHONY: help env-check up down reset logs test test-unit sample shell ps \
-        ingest collect process process-sample pipeline
+        ingest snapshot collect process process-sample pipeline
 
 help: ## Show this help
 	@echo "Available commands:"
-	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  make %-8s %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  make %-15s %s\n", $$1, $$2}'
 
 env-check:
 	@test -f .env || (echo "ERROR: .env not found. Run: cp config/.env.example .env  (then edit the values)"; exit 1)
@@ -50,6 +52,9 @@ sample: ## Rebuild tests/sample/sample.csv (5,000 Debt collection rows) from the
 ingest: ## Historical load: full ZIP -> MinIO raw/historical/ (ZIP=data/complaints.csv.zip or download)
 	$(PIPELINE) python -m ingestion.historical_load $(ZIP)
 
+snapshot: ## Daily bulk snapshot -> raw/historical/ (URL with HEAD check, else local inbox data/complaints.csv.zip)
+	$(PIPELINE) python -m ingestion.historical_load
+
 collect: ## Incremental API collection -> raw/api/ (from the high-water mark, or SINCE=YYYY-MM-DD)
 	$(PIPELINE) python -m ingestion.api_collector $(if $(SINCE),--since $(SINCE))
 
@@ -59,8 +64,8 @@ process: ## Spark job: raw -> curated + quarantine + quality report (MinIO)
 process-sample: ## Spark job on tests/sample/sample.csv -> MinIO curated (dev run)
 	$(PIPELINE) python -m processing.spark_job --sample --no-api
 
-pipeline: ## Run the whole daily batch once now: collect -> process -> load
-	$(PIPELINE) python -m ingestion.scheduler --once
+pipeline: ## Run the daily batch once now: collect (snapshot if blocked) -> process -> load -> aggregate (FORCE=1)
+	$(PIPELINE) python -m ingestion.scheduler --once $(if $(FORCE),--force)
 
 shell: ## Open a bash shell in the pipeline container
 	$(COMPOSE) exec pipeline bash

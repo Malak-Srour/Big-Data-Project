@@ -1,26 +1,64 @@
 """Daily batch scheduler for the incremental pipeline (no streaming).
 
-Owner: Malak (data acquisition lead).
-
 Runs the steps in order, once a day at PIPELINE_RUN_AT (UTC, "HH:MM", default 02:00):
 
     1. collect   python -m ingestion.api_collector   new API pages -> raw/api/
     2. process   python -m processing.spark_job      raw -> curated + quarantine + quality
-    3. load      python -m database.load_mongo       curated -> MongoDB (Zahraa's step)
+    3. load      python -m database.load_mongo       curated -> MongoDB
     4. aggregate python -m database.aggregates      MongoDB -> dashboard collections (agg_*)
+
+Fallback when the API blocks us:
+    The CFPB search API answers HTTP 403 to automated clients like ours (we send an
+    honest User-Agent and never disguise it). The collector then ends "blocked"
+    (exit code 3). With PIPELINE_SNAPSHOT_FALLBACK=true (default) the scheduler runs
+
+    1b. snapshot python -m ingestion.historical_load  daily bulk file -> raw/historical/
+
+    instead: CFPB publishes the whole database every day as complaints.csv.zip, so
+    the newest snapshot contains the same new complaints. Trade-off: a much larger
+    download for the same data. The Spark job always recomputes from the newest
+    snapshot (+ API pages) and deduplicates on complaint_id.
+
+    If the bulk file download is refused (HTTP 403) or fails too, the snapshot step
+    uses the LOCAL INBOX: a copy downloaded by hand in a browser at CFPB_LOCAL_ZIP
+    (default data/complaints.csv.zip). Its SHA-256 is compared with the raw layer:
+    identical -> "unchanged", new -> uploaded and scanned. No inbox file -> "blocked".
+    So the three routes, in order: API -> bulk file URL -> local inbox.
+    Measured on our network (2026-11-28): the API answers 403; the file host answers
+    403 to HEAD but 200 to GET, so route 2 works (~373 MB per new file).
+
+Nothing new -> no heavy work:
+    If the ingestion steps of this run brought nothing new (snapshot "unchanged",
+    collect blocked or without pages), process / load / aggregate are skipped and
+    the reason is recorded (they take ~40 minutes of laptop CPU). --force runs them.
+
+Behaviour (default steps; "snapshot" = URL, else local inbox):
+    collect     snapshot                          -> process, load, aggregate
+    succeeded   (not run)                            run
+    unchanged   (not run)                            skipped (no new data), unless --force
+    blocked     succeeded (new file: URL or inbox)   run
+    blocked     unchanged (same file: URL or inbox)  skipped (no new data), unless --force
+    blocked     blocked (URL refused, no inbox file) not run, run FAILED
+    blocked     failed                               not run, run FAILED
+    blocked     (fallback off)                       not run, run FAILED
+    failed      (not run)                            not run, run FAILED
+
+Step statuses: succeeded, unchanged (exit 0 + "result=unchanged" printed), blocked
+(exit 3), skipped (placeholder code raising NotImplementedError, or no new data),
+failed (any other non-zero exit).
 
 Why this design (instead of cron or Airflow)?
   * a plain Python loop in its own compose service: no extra software, logs in
     `docker compose logs scheduler`, easy to explain;
   * each step is a separate process (a fresh JVM for Spark, no leaked state);
   * the pipeline stops at the first failed step, so e.g. a failed collection never
-    reaches MongoDB, and each step's own run log says why;
-  * a step whose code is still a placeholder (raises NotImplementedError) is reported
-    as "skipped", so the scheduler works before the loader is finished.
+    reaches MongoDB, and each step's own run log says why.
 
 Usage:
-    python -m ingestion.scheduler            # loop forever (the `scheduler` compose service)
-    python -m ingestion.scheduler --once     # run the pipeline now, once (make pipeline)
+    python -m ingestion.scheduler                    # loop forever (the `scheduler` compose service)
+    python -m ingestion.scheduler --once             # run the pipeline now, once (make pipeline)
+    python -m ingestion.scheduler --once --force     # same, never skip the heavy steps
+    python -m ingestion.scheduler --once --steps snapshot,process,load,aggregate
 """
 
 from __future__ import annotations
@@ -35,35 +73,54 @@ from pathlib import Path
 
 STEPS = {
     "collect": [sys.executable, "-m", "ingestion.api_collector"],
+    "snapshot": [sys.executable, "-m", "ingestion.historical_load"],  # default URL (CFPB_ZIP_URL)
     "process": [sys.executable, "-m", "processing.spark_job"],
     "load": [sys.executable, "-m", "database.load_mongo"],
     "aggregate": [sys.executable, "-m", "database.aggregates"],
 }
+INGESTION_STEPS = ("collect", "snapshot")        # bring new data into the raw layer
+HEAVY_STEPS = ("process", "load", "aggregate")   # skipped when there is nothing new
+EXIT_BLOCKED = 3                                 # "access refused" (collector, snapshot)
+
 DEFAULT_STEPS = os.getenv("PIPELINE_STEPS", "collect,process,load,aggregate")
 RUN_AT = os.getenv("PIPELINE_RUN_AT", "02:00")
+SNAPSHOT_FALLBACK = os.getenv("PIPELINE_SNAPSHOT_FALLBACK", "true").lower() == "true"
 HEARTBEAT = Path(os.getenv("SCHEDULER_HEARTBEAT", "/tmp/scheduler_heartbeat"))
 
 
+class PipelineFailed(RuntimeError):
+    pass
+
+
 def run_step(name: str, cmd: list[str]) -> str:
-    """Run one step; returns "succeeded", "skipped" or "failed"."""
+    """Run one step; returns "succeeded", "unchanged", "blocked", "skipped" or "failed"."""
     print(f"[scheduler] >>> {name}: {' '.join(cmd[1:])}", flush=True)
     proc = subprocess.run(cmd, capture_output=True, text=True)
     sys.stdout.write(proc.stdout)
     sys.stderr.write(proc.stderr)
     if proc.returncode == 0:
-        return "succeeded"
+        return "unchanged" if "result=unchanged" in proc.stdout else "succeeded"
+    if proc.returncode == EXIT_BLOCKED:
+        return "blocked"
     if "NotImplementedError" in proc.stderr:
         print(f"[scheduler] {name} is not implemented yet -> skipped", flush=True)
         return "skipped"
     return "failed"
 
 
-def run_pipeline(steps: list[str]) -> dict:
+def nothing_new(results: dict) -> bool:
+    """True if ingestion steps ran in this run and none of them brought new data."""
+    ingestion = [results[s] for s in INGESTION_STEPS if s in results]
+    return bool(ingestion) and "succeeded" not in ingestion
+
+
+def run_pipeline(steps: list[str], force: bool = False) -> dict:
     """Run steps in order, stop at the first failure. Records a run log in MinIO."""
     from ingestion.common import minio_client
     from ingestion.common.state import RunLog
 
     results: dict[str, str] = {}
+    notes: list[str] = []
     try:
         client = minio_client.get_client()
     except Exception as exc:  # noqa: BLE001 - still run the steps, they log their own errors
@@ -72,15 +129,39 @@ def run_pipeline(steps: list[str]) -> dict:
 
     def _run():
         for name in steps:
+            # Heavy steps are pointless when nothing new arrived (unless --force).
+            if name in HEAVY_STEPS and not force and nothing_new(results):
+                results[name] = "skipped"
+                ingested = ", ".join(f"{s}: {results[s]}" for s in INGESTION_STEPS if s in results)
+                notes.append(f"{name} skipped: no new data ({ingested}); use --force to run it anyway")
+                print(f"[scheduler] {notes[-1]}", flush=True)
+                continue
+
             results[name] = run_step(name, STEPS[name])
-            if results[name] == "failed":
-                raise RuntimeError(f"step {name!r} failed; later steps not run")
+
+            # The API refused us: fall back to the daily bulk snapshot.
+            if name == "collect" and results[name] == "blocked":
+                if "snapshot" in steps:
+                    continue  # the snapshot step is already planned later in this run
+                if not SNAPSHOT_FALLBACK:
+                    raise PipelineFailed("collect blocked by the API (HTTP 403) and "
+                                         "PIPELINE_SNAPSHOT_FALLBACK is off; later steps not run")
+                notes.append("collect blocked by the API -> fallback to the daily bulk snapshot")
+                print(f"[scheduler] {notes[-1]}", flush=True)
+                results["snapshot"] = run_step("snapshot", STEPS["snapshot"])
+                if results["snapshot"] in ("failed", "blocked"):
+                    raise PipelineFailed(f"collect blocked and snapshot {results['snapshot']}; "
+                                         "later steps not run")
+                continue
+
+            if results[name] in ("failed", "blocked"):
+                raise PipelineFailed(f"step {name!r} {results[name]}; later steps not run")
 
     if client is None:
         _run()
     else:
         with RunLog(client, step="scheduler") as log:
-            log.details["steps"] = results
+            log.details.update({"steps": results, "notes": notes, "force": force})
             _run()
     return results
 
@@ -95,8 +176,9 @@ def seconds_until(run_at: str, now: datetime | None = None) -> float:
     return (target - now).total_seconds()
 
 
-def loop(steps: list[str], run_at: str) -> None:
-    print(f"[scheduler] steps={steps}, daily at {run_at} UTC", flush=True)
+def loop(steps: list[str], run_at: str, force: bool = False) -> None:
+    print(f"[scheduler] steps={steps}, daily at {run_at} UTC, snapshot fallback={SNAPSHOT_FALLBACK}",
+          flush=True)
     while True:
         wait = seconds_until(run_at)
         print(f"[scheduler] next run in {wait / 3600:.1f} h", flush=True)
@@ -105,7 +187,7 @@ def loop(steps: list[str], run_at: str) -> None:
             time.sleep(min(60, wait))
             wait -= 60
         try:
-            print(f"[scheduler] run finished: {run_pipeline(steps)}", flush=True)
+            print(f"[scheduler] run finished: {run_pipeline(steps, force)}", flush=True)
         except Exception as exc:  # noqa: BLE001 - one failed day must not stop the scheduler
             print(f"[scheduler] run FAILED: {exc}", flush=True)
 
@@ -115,6 +197,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--once", action="store_true", help="run the pipeline once now and exit")
     parser.add_argument("--steps", default=DEFAULT_STEPS, help="comma list from: " + ",".join(STEPS))
     parser.add_argument("--run-at", default=RUN_AT, help="daily time HH:MM (UTC)")
+    parser.add_argument("--force", action="store_true",
+                        help="run process/load/aggregate even when nothing new was ingested")
     args = parser.parse_args(argv)
     steps = [s.strip() for s in args.steps.split(",") if s.strip()]
     unknown = set(steps) - set(STEPS)
@@ -122,13 +206,13 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"unknown steps: {sorted(unknown)}")
     if args.once:
         try:
-            results = run_pipeline(steps)
-        except RuntimeError as exc:
+            results = run_pipeline(steps, force=args.force)
+        except PipelineFailed as exc:
             print(f"[scheduler] FAILED: {exc}")
             return 1
         print(f"[scheduler] done: {results}")
         return 0
-    loop(steps, args.run_at)
+    loop(steps, args.run_at, args.force)
     return 0
 
 
