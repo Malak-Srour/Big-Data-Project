@@ -1,7 +1,5 @@
 """Pure DataFrame transformations: raw (CSV / API) -> curated contract.
 
-Owner: Malak (data engineering lead).
-
 Every function takes and returns DataFrames and touches no storage, so each rule
 can be unit-tested on a few hand-made rows (tests/test_processing_transform.py).
 The job that wires them together and does the I/O is processing/spark_job.py.

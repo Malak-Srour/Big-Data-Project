@@ -1,7 +1,5 @@
 """Build the small development sample: tests/sample/sample.csv.
 
-Owner: Malak (data acquisition).
-
 Keeps only rows where Product == "Debt collection" and writes the first N matching
 rows (default 5,000) with the original CFPB header, unchanged.
 

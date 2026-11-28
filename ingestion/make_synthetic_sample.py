@@ -1,7 +1,5 @@
 """Generate a SYNTHETIC development sample with the exact CFPB CSV layout.
 
-Owner: Malak (data acquisition).
-
 Fallback for ``make_sample.py`` when the real CFPB download is blocked (it was
 blocked with HTTP 403 in the environment where the repo was first set up).
 

@@ -1,7 +1,5 @@
 """Run ids, run logs and the high-water mark, all stored in MinIO under ``state/``.
 
-Owner: Malak (data acquisition).
-
 Layout in the bucket:
 
     state/high_water_mark.json            {"date_received": "2025-11-18", "source": ..., "run_id": ..., "updated_at": ...}

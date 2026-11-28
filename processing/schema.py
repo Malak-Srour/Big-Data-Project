@@ -1,7 +1,5 @@
 """Explicit PySpark schema for the CFPB Consumer Complaint Database bulk CSV.
 
-Owner: Malak (data engineering).
-
 Source: https://cfpb.github.io/api/ccdb/fields.html (field reference) and the
 header of https://files.consumerfinance.gov/ccdb/complaints.csv.zip.
 

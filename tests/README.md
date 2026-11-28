@@ -1,13 +1,36 @@
 # tests/
 
-**Purpose:** automated tests, run inside the pipeline container with `make test`.
-**Owner:** both (integration and testing)
+**Purpose:** automated tests, run inside the pipeline container.
 
-| File | What it checks |
-|---|---|
-| `test_smoke.py` | MinIO reachable + bucket `cfpb` and its 5 prefixes exist + upload/list round trip; MongoDB reachable (7.x); Spark local session reads `sample/sample.csv` with the explicit schema |
-| `conftest.py` | Makes the repo root importable |
-| `sample/sample.csv` | 5,000-row development sample (`Debt collection` only). Real CFPB rows (newest 5,000, bulk file of 2026-11-21) – see `docs/data_dictionary.md` |
+```bash
+make test                                                     # all tests
+docker compose exec -T pipeline pytest -v tests               # same, without make
+docker compose exec -T pipeline pytest -q tests/test_ingestion_scheduler.py   # one file
+```
 
-`sample/*.csv` is the **only** CSV allowed in git. Pipeline unit tests (validation rules,
-deduplication, loaders) will be added next to the smoke tests.
+The tests never touch the real data: MongoDB tests use their own databases (`cfpb_test`,
+`cfpb_test_sub_issues`, `cfpb_test_states`, `cfpb_test_responses`, dropped at the end) and
+the end-to-end test uses its own bucket `cfpb-e2e-test`.
+
+| File | Test functions | Needs | What it checks |
+|---|---|---|---|
+| `test_smoke.py` | 7 | MinIO, MongoDB, Spark | MinIO reachable, bucket `cfpb` and its 5 prefixes, upload/list round trip; MongoDB reachable (7.x); Spark reads `sample/sample.csv` with the explicit schema |
+| `test_ingestion_api.py` | 8 | nothing (fake HTTP + `FakeMinio`) | API collector: paging, raw pages saved unchanged, retries/backoff, HTTP 403 → blocked, high-water mark only after success |
+| `test_ingestion_historical.py` | 17 | nothing (fake HTTP + `FakeMinio`) | Historical load / snapshot: HEAD and conditional-GET "nothing new" check, download retries and Range resume, SHA-256 dedupe, retention, local inbox, scan, run logs and high-water mark |
+| `test_ingestion_scheduler.py` | 14 | nothing (steps replaced by fakes) | Step order, stop at first failure, snapshot fallback when collect is blocked, heavy steps skipped when nothing is new, `--force`, next run time |
+| `test_processing_transform.py` | 12 | Spark | Transformations, each validation rule, dedupe, curated columns, reading CSV and API pages, quality report |
+| `test_end_to_end.py` | 2 | Spark (+ MinIO for the second test) | sample → ZIP → historical_load → raw → spark_job → curated / quality, locally and through MinIO + S3A |
+| `test_database_indexes.py` | 5 | MongoDB | Indexes and the `$jsonSchema` validator on `complaints` |
+| `test_database_load.py` | 4 | MongoDB, Spark | Loading the dev sample: document shape, idempotent upserts, `load_runs` |
+| `test_database_sub_issues.py` | 10 | MongoDB | Q1–Q3 queries, overview, `build_aggregates`, quality-report copy, `raw_manifest` builder (with `FakeMinio`), builders skipped when MinIO is down |
+| `test_database_states.py` | 6 | MongoDB | Analysis window (R2/R3), population file, Q4–Q5 queries and state aggregates |
+| `test_database_responses.py` | 5 | MongoDB | Q6–Q8 queries and response aggregates |
+| `conftest.py` | – | – | Makes the repo root importable; one shared local SparkSession |
+| `fakes.py` | – | – | `FakeMinio`: in-memory stand-in for the MinIO client (objects, metadata, size, last modified) |
+| `sample/sample.csv` | – | – | 5,000-row development sample (`Debt collection` only). Real CFPB rows (newest 5,000, bulk file of 2026-11-21) – see `docs/data_dictionary.md` |
+
+`make test-unit` only leaves out `test_smoke.py`. Most of the other files still need MongoDB
+or MinIO (column "Needs"), so run it with the stack up. Only the three `test_ingestion_*.py`
+files run without any service.
+
+`sample/*.csv` is the **only** CSV allowed in git.

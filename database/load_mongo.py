@@ -1,7 +1,5 @@
 """Load the curated layer into MongoDB (serving layer) and create indexes.
 
-Owner: Zahraa (database lead).
-
 Run:  docker compose exec pipeline python -m database.load_mongo                  (curated)
       docker compose exec pipeline python -m database.load_mongo --source sample  (dev sample)
 
@@ -10,12 +8,14 @@ Behaviour:
        sample cleaned with the Spark job's rules (`read_sample`).             (Z3 - done)
     2. Upsert into collection `complaints` with _id = complaint_id
        (idempotent: re-running a load never creates duplicates).              (Z3 - done)
-    3. Build pre-aggregated collections for the dashboard, e.g.               (Z4)
-         - agg_sub_issue_monthly   (sub_issue x month counts)
-         - agg_state               (counts per state, per-capita if population is added)
-         - agg_company_response    (response category x timely x year)
-    4. Create indexes and the schema validator (see `create_indexes`).        (Z2 - done)
-    5. Record the load (counts, duration) in collection `load_runs`.          (Z3 - done)
+    3. Create indexes and the schema validator (see `create_indexes`).        (Z2 - done)
+    4. Record the load (counts, duration) in collection `load_runs`.          (Z3 - done)
+
+The pre-aggregated dashboard collections (agg_*) are NOT built here: that is a
+separate step of the daily batch, `python -m database.aggregates` (see that module).
+`build_aggregates` below is only a thin wrapper around it.
+Known limitation: the load only upserts. A complaint that disappears from the
+curated layer is not deleted from MongoDB.
 
 Document shape (collection `complaints`):
     {
@@ -26,7 +26,8 @@ Document shape (collection `complaints`):
       "company": "...", "state": "TX", "zip_code": "770XX",
       "company_response": "Closed with explanation", "company_public_response": "...",
       "timely": true, "submitted_via": "Web", "tags": ["Older American"],
-      "_meta": {"source": "historical|api", "run_id": "...", "loaded_at": ISODate}
+      "_meta": {"source": "historical|api|sample", "spark_run_id": "...",
+                "ingested_at": ISODate, "load_run_id": "...", "loaded_at": ISODate}
     }
 """
 
@@ -169,8 +170,8 @@ def create_indexes(db: Database) -> dict[str, list[str]]:
 # Z3 - Step 1: read the source into the data-contract shape (work plan §4.1)
 # ---------------------------------------------------------------------------
 # Two possible sources, both returning EXACTLY the curated contract columns:
-#   curated - the real thing: Parquet written by Malak's Spark job to MinIO (daily batch)
-#   sample  - the dev sample CSV, cleaned in memory with Malak's own Spark code
+#   curated - the real thing: Parquet written by the Spark job to MinIO (daily batch)
+#   sample  - the dev sample CSV, cleaned in memory with the Spark job's own code
 # We reuse processing.spark_job instead of writing our own cleaning, so the sample
 # and the real data are cleaned by the same rules (and we only read, never edit, it).
 

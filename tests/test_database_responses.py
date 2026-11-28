@@ -1,4 +1,4 @@
-"""Tests for section C (Q6-Q8, owner Malak): database/queries.py + database/aggregates.py.
+"""Tests for section C (Q6-Q8): database/queries.py + database/aggregates.py.
 
 They use a separate database `cfpb_test_responses` (dropped at the end) filled with
 a small hand-made data set, so every expected number can be checked on paper.

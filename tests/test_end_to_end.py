@@ -1,4 +1,4 @@
-"""End-to-end tests of the Malak half of the pipeline.
+"""End-to-end tests of the ingestion + processing half of the pipeline.
 
     sample.csv -> ZIP -> historical_load -> MinIO raw -> spark_job -> curated / quality
 
@@ -8,7 +8,8 @@
 
 Both need the pipeline container (Java 17 + Linux filesystem; on Windows, Hadoop
 needs winutils.exe to write files, so they are skipped there). The MongoDB part
-(Zahraa's loader) will be added here once database/load_mongo.py is implemented.
+is tested separately: tests/test_database_load.py (loader on the dev sample) and
+tests/test_database_*.py (queries and aggregates).
 """
 
 from __future__ import annotations

@@ -1,7 +1,5 @@
 """PySpark job: raw layer -> curated layer (+ quarantine and data-quality report).
 
-Owner: Malak (data engineering lead).
-
 Runs in Spark LOCAL mode inside the pipeline container:
 
     python -m processing.spark_job                  # full run: MinIO raw -> MinIO curated
@@ -88,7 +86,7 @@ def minio_s3a_conf() -> dict[str, str]:
 def build_spark(app_name: str = "cfpb-spark-job", s3: bool = True, master: str = "local[*]") -> SparkSession:
     """Local SparkSession; with ``s3=True`` it can read/write ``s3a://cfpb/...`` on MinIO.
 
-    Shared API: database/load_mongo.py (Zahraa) uses this to read the curated layer:
+    Shared API: database/load_mongo.py uses this to read the curated layer:
         spark = build_spark("load-mongo")
         df = spark.read.parquet("s3a://cfpb/curated/complaints")
     """

@@ -1,10 +1,9 @@
 """Data-quality report for one Spark run, written to ``cfpb/quality/run_id=<id>.json``.
 
-Owner: Malak (data engineering lead).
-
 The report answers: how many rows came in, how many were kept, why rows were
 rejected, how many duplicates were removed, and how complete each curated column is.
-The dashboard (Zahraa) can read it to show a data-quality panel.
+database/aggregates.py copies it into MongoDB (`quality_reports`) for the dashboard's
+data-quality page.
 """
 
 from __future__ import annotations

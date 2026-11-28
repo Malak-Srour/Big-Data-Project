@@ -4,7 +4,7 @@
 **Role:** visualisation and delivery layer of the platform.
 
 The pages read only the small pre-aggregated collections built by
-`database/aggregates.py` (`agg_*`, `quality_reports`, `load_runs`), never the
+`database/aggregates.py` (`agg_*`, `quality_reports`, `load_runs`, `raw_manifest`), never the
 1.2M-row `complaints` collection. Every chart states its date range and denominator,
 has a table view with a download-as-CSV button, and carries the limitations note
 (`docs/metrics.md` R5/R6).
@@ -12,22 +12,25 @@ has a table view with a download-as-CSV button, and carries the limitations note
 | File | Status | What it does |
 |---|---|---|
 | `app.py` | ✅ | Entry point + home page: MongoDB status (friendly message, no crash, if down), headline tiles from `agg_overview`, "data last updated", one key finding per section with a link, full limitations note. Registers the pages with `st.navigation`. |
-| `common.py` | ✅ | Shared helpers: cached `load` of one collection (friendly stop if MongoDB is down), `require` (message if a collection is missing), captions (`page_header`, `limitations`, `small_group_note`, `last_updated`), chart builders (`hbar`, `lines`, `diverging`), `show` / `dataframe` / `table` / `download`, fixed colour palette. |
+| `common.py` | ✅ | Shared helpers: cached `load` of one collection (friendly stop if MongoDB is down), `require` (message if a collection is missing), captions (`page_header`, `limitations`, `small_group_note`, `last_updated` = MongoDB load time, aggregates build time and newest complaint date), chart builders (`hbar`, `lines`, `diverging`), `show` / `dataframe` / `table` / `download`, fixed colour palette. |
 | `pages/1_Sub_issues.py` | ✅ | Q1–Q3: issue shares, top sub-issues (share of all / within its issue), monthly trend of the top 5 sub-issues (count or share of the month), issue mix by type of debt (one type or grid). |
 | `pages/2_States.py` | ✅ | Q4–Q5: complaints per state (per 100,000 residents or counts), largest issue-mix gaps vs national, one state vs national (diverging bars). |
 | `pages/3_Responses.py` | ✅ | Q6–Q8: tiles (relief, monetary relief, timely, in progress) nationally or per state, response category shares, timely rate by month and lowest/highest states, relief per issue (monetary vs non-monetary). |
-| `pages/4_Data_quality.py` | ✅ | Latest Spark quality report: rows through the layers, quality gate (5% limit), quarantine reasons, empty values per column; history of quality reports and MongoDB loads. |
+| `pages/4_Data_quality.py` | ✅ | Latest Spark quality report: rows through the layers, quality gate (5% limit), quarantine reasons, empty values per column; history of quality reports and MongoDB loads; "Raw layer files" table from `raw_manifest` (message if it is not built yet). |
 | `Dockerfile` | ✅ | Streamlit image (built from the repo root so it can import `database/`) |
 
 Open <http://localhost:8501> (or the `DASHBOARD_PORT` set in `.env`) after `make up`.
 Page scripts reload live (the folder is mounted). A change to `common.py` is picked up
 after `docker compose restart dashboard`.
 
-Charts and tables also work when `pyarrow` cannot be imported (see `ARROW_OK` in
-`common.py`): the chart data is then sent as JSON and tables as plain HTML.
+The image pins NumPy 2, so `pyarrow` works. As a safety net, charts and tables also work
+when `pyarrow` cannot be imported (see `ARROW_OK` in `common.py`): the chart data is then
+sent as JSON and tables as plain HTML.
 
 Test every page without a browser:
 
 ```bash
-docker compose exec -T dashboard python -c "from streamlit.testing.v1 import AppTest; [print(p, len(AppTest.from_file(p, default_timeout=60).run().exception)) for p in ['dashboard/app.py','dashboard/pages/1_Sub_issues.py','dashboard/pages/2_States.py','dashboard/pages/3_Responses.py','dashboard/pages/4_Data_quality.py']]"
+docker compose exec -T dashboard python -c "from streamlit.testing.v1 import AppTest; [print(p, len(AppTest.from_file(p, default_timeout=120).run().exception)) for p in ['dashboard/app.py','dashboard/pages/1_Sub_issues.py','dashboard/pages/2_States.py','dashboard/pages/3_Responses.py','dashboard/pages/4_Data_quality.py']]"
 ```
+
+Each line printed is `<page> <number of exceptions>`; all should be `0`.

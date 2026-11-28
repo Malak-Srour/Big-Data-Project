@@ -1,7 +1,5 @@
 """MongoDB connection helper shared by the loader, the queries and the dashboard.
 
-Owner: Zahraa (database lead).
-
 All settings come from environment variables (loaded from `.env` by docker-compose):
 
     MONGO_INITDB_ROOT_USERNAME   user (the root user created by the mongo image)
