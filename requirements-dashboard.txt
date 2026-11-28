@@ -2,4 +2,7 @@
 streamlit==1.66.1
 pymongo==4.17.0
 pandas==2.2.3
-numpy==1.26.4
+# NumPy 2: pyarrow (used by Streamlit for charts and tables) needs it. The pipeline
+# image stays on NumPy 1.26 because PySpark 3.5 requires numpy < 2.
+numpy==2.1.3
+pyarrow==26.0.1
