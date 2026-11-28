@@ -116,3 +116,21 @@ def test_forbidden_fails_fast_and_keeps_mark(client):
     assert state.read_high_water_mark(client) == date(2025, 3, 1)  # unchanged
     log_name = minio_client.list_objects(client, prefix="state/run_logs/api_collector/")[0]
     assert json.loads(client.get_object("cfpb", log_name).read())["status"] == "failed"
+
+
+def test_main_exit_code_3_when_blocked(client, monkeypatch, capsys):
+    session = FakeSession({}, errors=[FakeResponse(403)])
+    monkeypatch.setattr(minio_client, "get_client", lambda: client)
+    monkeypatch.setattr(api_collector.requests, "Session", lambda: session)
+    assert api_collector.main(["--since", "2025-03-01", "--until", "2025-03-02"]) == api_collector.EXIT_BLOCKED == 3
+    assert "BLOCKED" in capsys.readouterr().err
+    log_name = minio_client.list_objects(client, prefix="state/run_logs/api_collector/")[0]
+    log = json.loads(client.get_object("cfpb", log_name).read())
+    assert log["status"] == "failed" and "AccessBlocked" in log["error"]
+
+
+def test_main_prints_unchanged_when_no_pages(client, monkeypatch, capsys):
+    monkeypatch.setattr(minio_client, "get_client", lambda: client)
+    monkeypatch.setattr(api_collector.requests, "Session", lambda: FakeSession({}))
+    assert api_collector.main(["--since", "2025-03-01", "--until", "2025-03-02"]) == 0
+    assert "result=unchanged" in capsys.readouterr().out

@@ -1,7 +1,5 @@
 """Scheduled incremental collector using the CFPB Consumer Complaint Database API.
 
-Owner: Malak (data acquisition lead).
-
 API docs:  https://cfpb.github.io/api/ccdb/api.html
 Spec:      https://raw.githubusercontent.com/cfpb/ccdb5-api/main/swagger-config.yaml
 
@@ -19,8 +17,15 @@ How a run works:
     4. Save every response page UNCHANGED (exact bytes) to
            raw/api/ingest_date=YYYY-MM-DD/run_id=<id>/page_00001.json
     5. Retry 429 / 5xx / network errors with exponential backoff (honours Retry-After).
-       Other errors (e.g. 403) stop the run at once.
+       Other errors stop the run at once. HTTP 403 means the server refuses our
+       (honestly identified) client: the run ends "blocked" (exit code 3) and the
+       scheduler falls back to the daily bulk snapshot (ingestion/historical_load.py).
     6. Write a run log; advance the high-water mark ONLY if the whole run succeeded.
+
+Exit codes:
+    0  success ("[api_collector] result=unchanged" is printed when no page was found)
+    2  failed (no high-water mark, retries exhausted, unexpected HTTP status, ...)
+    3  blocked: the API answered HTTP 403 (access refused); the run log says "failed"
 
 Batch only (no streaming): scheduled once a day by ingestion/scheduler.py.
 
@@ -61,6 +66,14 @@ class CollectorError(RuntimeError):
     pass
 
 
+class AccessBlocked(CollectorError):
+    """The API refused access (HTTP 403). Retrying does not help; we never disguise the client."""
+
+
+EXIT_FAILED = 2
+EXIT_BLOCKED = 3
+
+
 # --------------------------------------------------------------------------- HTTP
 def fetch_page(
     session: requests.Session,
@@ -78,10 +91,15 @@ def fetch_page(
         else:
             if response.status_code == 200:
                 return response
+            if response.status_code == 403:
+                raise AccessBlocked(
+                    f"API returned HTTP 403 for {params} (access refused, not retried). "
+                    "The CFPB server blocks automated clients from this network; "
+                    "use the daily bulk snapshot instead (python -m ingestion.historical_load)."
+                )
             if response.status_code not in RETRY_STATUSES:
                 raise CollectorError(
-                    f"API returned HTTP {response.status_code} for {params} (not retried). "
-                    "403 usually means the CFPB server blocks requests from this network."
+                    f"API returned HTTP {response.status_code} for {params} (not retried)."
                 )
             error = f"HTTP {response.status_code}"
             retry_after = response.headers.get("Retry-After", "")
@@ -193,10 +211,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         details = run(args.since, args.until)
+    except AccessBlocked as exc:
+        print(f"[api_collector] BLOCKED: {exc}", file=sys.stderr)
+        return EXIT_BLOCKED
     except CollectorError as exc:
         print(f"[api_collector] FAILED: {exc}", file=sys.stderr)
-        return 2
+        return EXIT_FAILED
     print(json.dumps({k: details[k] for k in ("days", "pages", "records", "max_date_received")}))
+    if details["pages"] == 0:
+        print("[api_collector] result=unchanged")  # read by the scheduler: nothing new
     return 0
 
 
