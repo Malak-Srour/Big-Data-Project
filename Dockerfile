@@ -52,6 +52,11 @@ for url, sha1 in [
     print("added", dest)
 EOF
 
+# Analysis notebook: charts + a headless runner (`jupyter execute`). Its own layer,
+# so changing it never re-installs PySpark.
+COPY requirements-notebook.txt /tmp/requirements-notebook.txt
+RUN --mount=type=cache,target=/root/.cache/pip pip install -r /tmp/requirements-notebook.txt
+
 # The repository is bind-mounted here by docker-compose.
 WORKDIR /workspace
 
