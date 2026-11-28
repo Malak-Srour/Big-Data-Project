@@ -1,8 +1,9 @@
 # Analytical questions – Option 4: Debt collection
 
 Scope: CFPB Consumer Complaint Database, `product = "Debt collection"`, batch + scheduled
-incremental ingestion. Each question maps to one metric in [`metrics.md`](metrics.md), one
-function in `database/queries.py` and one section of `analytics/analysis.ipynb`.
+incremental ingestion. Each question maps to metrics in [`metrics.md`](metrics.md), a query
+function in `database/queries.py`, an aggregate collection for the dashboard and one section
+of `analytics/analysis.ipynb` (see [the table at the end](#where-each-question-is-answered)).
 
 **Status: final.** This list is frozen; any change goes through a pull request approved by
 both team members.
@@ -58,3 +59,19 @@ claim anything about company quality or the true size of a problem. In particula
 ## Out of scope
 Streaming, machine learning, NLP on narratives, causal claims about company behaviour,
 the `consumer_disputed` field (discontinued by the CFPB in April 2017, so `N/A` for our window).
+
+## Where each question is answered
+
+Query functions: `database/queries.py`. Aggregate collections (MongoDB, built by
+`database/aggregates.py`): read by the dashboard. Notebook: `analytics/analysis.ipynb`.
+
+| ID | Query function | Aggregate collection | Dashboard page | Notebook section |
+|---|---|---|---|---|
+| Q1 | `top_sub_issues` | `agg_issue`, `agg_sub_issue` | Sub-issues (Q1–Q3) | 2 · Q1 |
+| Q2 | `sub_issue_trend` (top 5 from `top_sub_issue_names`) | `agg_sub_issue_monthly` | Sub-issues (Q1–Q3) | 2 · Q2 |
+| Q3 | `issue_mix_by_sub_product` | `agg_issue_by_sub_product` | Sub-issues (Q1–Q3) | 2 · Q3 |
+| Q4 | `complaints_by_state` | `agg_state` | States (Q4–Q5) | 3 · Q4 |
+| Q5 | `issue_mix_vs_national` | `agg_state_issue_mix` | States (Q4–Q5) | 3 · Q5 |
+| Q6 | `response_categories` (national), `responses_by_state` | `agg_response` (`scope` = national / state) | Responses (Q6–Q8) | 4 · Q6 |
+| Q7 | `timely_rate` (`by` = None / `"state"` / `"month"`) | `agg_timely` (field `by`) | Responses (Q6–Q8) | 4 · Q7 |
+| Q8 | `response_by_issue` | `agg_response_by_issue` | Responses (Q6–Q8) | 4 · Q8 |

@@ -25,7 +25,8 @@ Source: [CFPB field reference](https://cfpb.github.io/api/ccdb/fields.html) and 
 
 The bulk CSV downloaded on **2026-11-21 has 15 columns**. Three columns from older versions
 of the file are no longer exported. To keep the contract stable, they stay in the curated
-layer as **always-null** columns; don't build questions or charts on them.
+layer as **always-null** columns; don't build questions or charts on them. They are
+**not loaded into MongoDB** (`database/load_mongo.py`, `NOT_LOADED`).
 
 | Old CSV column | Curated name | Was |
 |---|---|---|
@@ -35,6 +36,21 @@ layer as **always-null** columns; don't build questions or charts on them.
 
 The Spark reader checks the header names (`enforceSchema=false`), so another layout change
 makes the job fail with a clear error instead of shifting columns silently.
+
+### Extra columns in the curated layer and MongoDB
+
+| Curated column | In MongoDB | Meaning |
+|---|---|---|
+| `_source` | `_meta.source` | `historical` (bulk file), `api` (API page) or `sample` (dev sample load) |
+| `_run_id` | `_meta.spark_run_id` | Run that produced the raw input (snapshot run id or API run id) |
+| `_ingested_at` | `_meta.ingested_at` | When the raw input was ingested; used by the dedupe (latest wins) |
+| `year`, `month` | not stored | Parquet partition folders `year=YYYY/month=M/` |
+| – | `_id` | = `complaint_id` (stored as a 64-bit integer) |
+| – | `_meta.load_run_id`, `_meta.loaded_at` | The MongoDB load (collection `load_runs`) |
+
+Dates are stored in MongoDB as datetimes at midnight UTC (MongoDB has no plain date type).
+Reference data for M6: `database/reference/state_population.json` (US Census 2020 resident
+population, 50 states + DC).
 
 ## Development sample (`tests/sample/sample.csv`)
 
