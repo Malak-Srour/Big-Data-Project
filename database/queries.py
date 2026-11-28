@@ -2,13 +2,13 @@
 
 One function per question in docs/questions.md, using the metric definitions in
 docs/metrics.md. Every function reads collection `complaints` and returns plain
-Python (lists of dicts), ready for pandas / Streamlit.
+Python (dicts and lists of flat dicts), ready for pandas / Streamlit.
 
-Ownership (split agreed on 2026-11-28, each section is owned end to end):
-    Shared helpers (analysis window, small-group rule)   Malak + Zahraa
-    A. Sub-issue breakdown       Q1-Q3                   Zahraa
-    B. Regional (state) variation Q4-Q5                  Malak
-    C. Company response categories Q6-Q8                 Malak
+Sections:
+    Shared helpers (analysis window, small-group rule, overview)
+    A. Sub-issue breakdown           Q1-Q3
+    B. Regional (state) variation    Q4-Q5
+    C. Company response categories   Q6-Q8
 
 Dates: `start` is inclusive, `end` is EXCLUSIVE (the first day after the window).
 When they are None, the analysis window of metrics.md R2/R3 is used.
@@ -72,27 +72,213 @@ def state_population() -> dict[str, int]:
     return json.loads(POPULATION_FILE.read_text(encoding="utf-8"))["population"]
 
 
+def overview(db, start=None, end=None) -> dict:
+    """Headline numbers for the dashboard home page (one flat dict).
+
+        {"window_start", "window_end", "complaints_in_window", "complaints_total",
+         "oldest_date_received", "newest_date_received",
+         "states", "issues", "companies"}   <- distinct non-null values in the window
+    """
+    match = _window_match(db, start, end)
+    window = match["$match"]["date_received"]
+    complaints = db[COMPLAINTS]
+    # Oldest / newest use the date_received index, so they are instant.
+    has_date = {"date_received": {"$ne": None}}
+    oldest = complaints.find_one(has_date, {"date_received": 1}, sort=[("date_received", 1)])
+    newest = complaints.find_one(has_date, {"date_received": 1}, sort=[("date_received", -1)])
+    # One pass over the window: the count and the set of distinct values per field.
+    pipeline = [match, {"$group": {
+        "_id": None,
+        "complaints": {"$sum": 1},
+        "states": {"$addToSet": "$state"},
+        "issues": {"$addToSet": "$issue"},
+        "companies": {"$addToSet": "$company"},
+    }}]
+    stats = next(complaints.aggregate(pipeline, allowDiskUse=True), {})
+
+    def distinct(field):  # $addToSet also keeps null, which is not a value: drop it
+        return len([v for v in stats.get(field, []) if v is not None])
+
+    return {
+        "window_start": window["$gte"],
+        "window_end": window["$lt"],
+        "complaints_in_window": stats.get("complaints", 0),
+        "complaints_total": complaints.estimated_document_count(),
+        "oldest_date_received": oldest["date_received"] if oldest else None,
+        "newest_date_received": newest["date_received"] if newest else None,
+        "states": distinct("states"),
+        "issues": distinct("issues"),
+        "companies": distinct("companies"),
+    }
+
+
 # ---------------------------------------------------------------------------
-# A. Sub-issue breakdown (Q1-Q3) - owner: Zahraa
+# A. Sub-issue breakdown (Q1-Q3)
 # ---------------------------------------------------------------------------
 
-def top_sub_issues(db, start=None, end=None, limit: int = 10):
-    """TODO (Zahraa): Q1 - issue and sub-issue shares (M1, M2)."""
-    raise NotImplementedError
+TOP_TREND_SUB_ISSUES = 5  # M3: the trend shows the top 5 sub-issues by M2
+DATE_FORMATS = {"month": "%Y-%m", "year": "%Y"}  # sub_issue_trend(freq=...)
 
 
-def sub_issue_trend(db, sub_issues: list[str], freq: str = "month"):
-    """TODO (Zahraa): Q2 - monthly counts of the top sub-issues (M3)."""
-    raise NotImplementedError
+def top_sub_issues(db, start=None, end=None, limit: int | None = 10) -> dict:
+    """Q1 - issue shares (M1) and sub-issue shares (M2).
+
+    One aggregation counts complaints per (issue, sub_issue) pair; the totals are
+    added up in Python. Returns:
+        {"complaints":        all complaints in the window,
+         "with_issue":        denominator of M1 (issue not null),
+         "without_issue":     reported separately (R4),
+         "with_sub_issue":    denominator of M2 (sub_issue not null),
+         "without_sub_issue": "n complaints without a sub-issue" (R4),
+         "issues":     [{"issue", "count", "share_pct", "with_sub_issue", "without_sub_issue"}],
+         "sub_issues": [{"issue", "sub_issue", "count", "share_pct", "share_within_issue_pct"}]}
+    A sub-issue row is an (issue, sub_issue) pair, because a few sub-issue names are
+    used under two issues (e.g. "Frequent or repeated messages"). Both lists are
+    sorted largest first; `limit` cuts the sub-issue list (None = all).
+    """
+    pipeline = [
+        _window_match(db, start, end),
+        {"$group": {"_id": {"issue": "$issue", "sub_issue": "$sub_issue"}, "count": {"$sum": 1}}},
+    ]
+    # A field missing from the documents is left out of _id, hence .get().
+    pairs = [(d["_id"].get("issue"), d["_id"].get("sub_issue"), d["count"])
+             for d in db[COMPLAINTS].aggregate(pipeline)]
+
+    # Per issue: all its complaints, and how many of them have a sub-issue.
+    issue_total: dict[str, int] = {}
+    issue_with_sub: dict[str, int] = {}
+    for issue, sub_issue, n in pairs:
+        if issue is None:
+            continue
+        issue_total[issue] = issue_total.get(issue, 0) + n
+        if sub_issue is not None:
+            issue_with_sub[issue] = issue_with_sub.get(issue, 0) + n
+
+    complaints = sum(n for _, _, n in pairs)
+    with_issue = sum(issue_total.values())
+    with_sub_issue = sum(n for _, sub_issue, n in pairs if sub_issue is not None)
+
+    issues = [{
+        "issue": issue,
+        "count": n,
+        "share_pct": _pct(n, with_issue),
+        "with_sub_issue": issue_with_sub.get(issue, 0),
+        "without_sub_issue": n - issue_with_sub.get(issue, 0),
+    } for issue, n in sorted(issue_total.items(), key=lambda kv: -kv[1])]
+
+    sub_issues = [{
+        "issue": issue,
+        "sub_issue": sub_issue,
+        "count": n,
+        "share_pct": _pct(n, with_sub_issue),
+        # Denominator: complaints with this issue and a non-null sub-issue (M2).
+        "share_within_issue_pct": _pct(n, issue_with_sub.get(issue, 0)),
+    } for issue, sub_issue, n in sorted(pairs, key=lambda p: -p[2]) if sub_issue is not None]
+
+    return {
+        "complaints": complaints,
+        "with_issue": with_issue,
+        "without_issue": complaints - with_issue,
+        "with_sub_issue": with_sub_issue,
+        "without_sub_issue": complaints - with_sub_issue,
+        "issues": issues,
+        "sub_issues": sub_issues[:limit] if limit else sub_issues,
+    }
 
 
-def issue_mix_by_sub_product(db, start=None, end=None):
-    """TODO (Zahraa): Q3 - issue share by type of debt (M4)."""
-    raise NotImplementedError
+def top_sub_issue_names(db, start=None, end=None, n: int = TOP_TREND_SUB_ISSUES) -> list[str]:
+    """Names of the n sub-issues with the highest M2 share in the window (for M3).
+
+    Counted by name: a name used under two issues adds up both parts.
+    """
+    pipeline = [
+        _window_match(db, start, end),
+        {"$match": {"sub_issue": {"$ne": None}}},
+        {"$group": {"_id": "$sub_issue", "count": {"$sum": 1}}},
+        {"$sort": {"count": -1, "_id": 1}},
+        {"$limit": n},
+    ]
+    return [d["_id"] for d in db[COMPLAINTS].aggregate(pipeline)]
+
+
+def sub_issue_trend(db, sub_issues: list[str] | None = None, freq: str = "month",
+                    start=None, end=None) -> list[dict]:
+    """Q2 - monthly count of the top sub-issues (M3) and their share of the month.
+
+    `sub_issues` = list of sub-issue names; None = the top 5 by M2 over the window.
+    One row per period and sub-issue (count 0 when a sub-issue has no complaints in
+    that period, so chart lines have no gaps), sorted by period:
+        {"period", "sub_issue", "count", "period_total", "share_pct"}
+    `period` is "YYYY-MM" (freq="month") or "YYYY" (freq="year").
+    `period_total` = ALL complaints received in that period (any sub-issue or none),
+    so share_pct shows mix changes that overall growth would hide.
+    """
+    if freq not in DATE_FORMATS:
+        raise ValueError(f"freq must be one of {list(DATE_FORMATS)}")
+    if sub_issues is None:
+        sub_issues = top_sub_issue_names(db, start, end)
+    period = {"$dateToString": {"format": DATE_FORMATS[freq], "date": "$date_received"}}
+    # Sub-issues we do not follow are grouped under None: they only count in the total.
+    followed = {"$cond": [{"$in": ["$sub_issue", sub_issues]}, "$sub_issue", None]}
+    pipeline = [
+        _window_match(db, start, end),
+        {"$group": {"_id": {"period": period, "sub_issue": followed}, "count": {"$sum": 1}}},
+    ]
+    totals: dict[str, int] = {}
+    counts: dict[tuple[str, str], int] = {}
+    for doc in db[COMPLAINTS].aggregate(pipeline):
+        key = doc["_id"]
+        totals[key["period"]] = totals.get(key["period"], 0) + doc["count"]
+        if key.get("sub_issue") is not None:
+            counts[(key["period"], key["sub_issue"])] = doc["count"]
+
+    rows = []
+    for p in sorted(totals):
+        for name in sub_issues:
+            n = counts.get((p, name), 0)
+            rows.append({"period": p, "sub_issue": name, "count": n,
+                         "period_total": totals[p], "share_pct": _pct(n, totals[p])})
+    return rows
+
+
+def issue_mix_by_sub_product(db, start=None, end=None) -> list[dict]:
+    """Q3 - issue share by type of debt (M4), R5 applied per sub-product.
+
+    Denominator = complaints with that sub_product (and an issue, R4). "I do not know"
+    and "Other debt" stay their own sub-products. Complaints without a sub-product
+    are left out. Sub-products with fewer than MIN_GROUP_SIZE complaints get
+    share_pct = None and too_few = True. Sorted by sub-product size, then by count:
+        {"sub_product", "issue", "sub_product_complaints", "count", "share_pct", "too_few"}
+    """
+    pipeline = [
+        _window_match(db, start, end),
+        {"$match": {"sub_product": {"$ne": None}, "issue": {"$ne": None}}},
+        {"$group": {"_id": {"sub_product": "$sub_product", "issue": "$issue"},
+                    "count": {"$sum": 1}}},
+    ]
+    counts = [(d["_id"]["sub_product"], d["_id"]["issue"], d["count"])
+              for d in db[COMPLAINTS].aggregate(pipeline)]
+
+    per_product: dict[str, int] = {}
+    for product, _, n in counts:
+        per_product[product] = per_product.get(product, 0) + n
+
+    rows = []
+    for product, issue, n in counts:
+        too_few = per_product[product] < MIN_GROUP_SIZE
+        rows.append({
+            "sub_product": product,
+            "issue": issue,
+            "sub_product_complaints": per_product[product],
+            "count": n,
+            "share_pct": None if too_few else _pct(n, per_product[product]),
+            "too_few": too_few,
+        })
+    return sorted(rows, key=lambda r: (-r["sub_product_complaints"], r["sub_product"], -r["count"]))
 
 
 # ---------------------------------------------------------------------------
-# B. Regional (state) variation (Q4-Q5) - owner: Malak
+# B. Regional (state) variation (Q4-Q5)
 # ---------------------------------------------------------------------------
 
 def complaints_by_state(db, start=None, end=None) -> list[dict]:
@@ -173,7 +359,7 @@ def issue_mix_vs_national(db, start=None, end=None, top_n: int | None = None) ->
 
 
 # ---------------------------------------------------------------------------
-# C. Company response categories (Q6-Q8) - owner: Malak
+# C. Company response categories (Q6-Q8)
 # ---------------------------------------------------------------------------
 
 IN_PROGRESS = "In progress"
