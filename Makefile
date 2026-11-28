@@ -14,7 +14,7 @@ FORCE ?=
 
 .DEFAULT_GOAL := help
 .PHONY: help env-check up down reset logs test test-unit sample shell ps \
-        ingest snapshot collect process process-sample pipeline
+        ingest snapshot collect process process-sample pipeline notebook
 
 help: ## Show this help
 	@echo "Available commands:"
@@ -66,6 +66,9 @@ process-sample: ## Spark job on tests/sample/sample.csv -> MinIO curated (dev ru
 
 pipeline: ## Run the daily batch once now: collect (snapshot if blocked) -> process -> load -> aggregate (FORCE=1)
 	$(PIPELINE) python -m ingestion.scheduler --once $(if $(FORCE),--force)
+
+notebook: ## Run the analysis notebook top to bottom and save its outputs (analytics/analysis.ipynb)
+	$(PIPELINE) jupyter execute analytics/analysis.ipynb --inplace --timeout=1800
 
 shell: ## Open a bash shell in the pipeline container
 	$(COMPOSE) exec pipeline bash
