@@ -5,24 +5,41 @@ on every click. They are rebuilt from `complaints` after every load.
 
 Run:  docker compose exec pipeline python -m database.aggregates
 
-Each section of docs/questions.md has its own builder, owned end to end by one
-team member (see database/queries.py). A builder that is still a placeholder
-(NotImplementedError) is reported as "skipped", so the finished ones still run.
+Each section of docs/questions.md has its own builder (see database/queries.py).
+A builder that is still a placeholder (NotImplementedError) or whose source is
+not reachable (BuilderSkipped) is reported as "skipped", so the others still run.
 
-Collections (each document also has `window_start`, `window_end`, `built_at`):
-    A  agg_sub_issue_*        Zahraa
-    B  agg_state              Q4: count + per 100k residents per state       Malak
-       agg_state_issue_mix    Q5: issue share state vs national             Malak
-    C  agg_response           Q6: response shares + relief, national + per state  Malak
-       agg_timely             Q7: timely rate overall / per state / per month     Malak
-       agg_response_by_issue  Q8: response shares + relief per issue              Malak
+Collections (the agg_* documents also have `window_start`, `window_end`, `built_at`):
+    A  agg_issue                 Q1: issue share (M1), + with/without issue totals
+       agg_sub_issue             Q1: sub-issue share, overall and within its issue (M2)
+       agg_sub_issue_monthly     Q2: monthly count + share of the month, top 5 sub-issues (M3)
+       agg_issue_by_sub_product  Q3: issue share per type of debt (M4)
+    B  agg_state                 Q4: count + per 100k residents per state
+       agg_state_issue_mix       Q5: issue share state vs national
+    C  agg_response              Q6: response shares + relief, national + per state
+       agg_timely                Q7: timely rate overall / per state / per month
+       agg_response_by_issue     Q8: response shares + relief per issue
+    -  agg_overview              one document of headline numbers (queries.overview)
+       quality_reports           copy of the Spark data-quality reports in MinIO
+                                 (cfpb/quality/run_id=<id>.json), _id = run_id
 """
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 
+from minio.error import S3Error
+from urllib3.exceptions import HTTPError
+
 from database import queries
+from ingestion.common import minio_client
+
+QUALITY_PREFIX = "quality/"
+
+
+class BuilderSkipped(Exception):
+    """A builder could not run (e.g. MinIO is down); the message says why."""
 
 
 def _replace_collection(db, name: str, rows: list[dict], window, built_at) -> int:
@@ -40,8 +57,26 @@ def _replace_collection(db, name: str, rows: list[dict], window, built_at) -> in
 
 
 def build_sub_issue_aggregates(db, window, built_at) -> dict:
-    """TODO (Zahraa): section A collections (Q1-Q3)."""
-    raise NotImplementedError
+    """Section A: agg_issue + agg_sub_issue (Q1), agg_sub_issue_monthly (Q2),
+    agg_issue_by_sub_product (Q3)."""
+    start, end = window
+    q1 = queries.top_sub_issues(db, start, end, limit=None)
+    # The Q1 denominators and null counts are copied on every row, so each
+    # document says by itself what its share is a share of (metrics.md R4).
+    issues = [{**r, "with_issue": q1["with_issue"], "without_issue": q1["without_issue"]}
+              for r in q1["issues"]]
+    sub_issues = [{**r, "with_sub_issue": q1["with_sub_issue"],
+                   "without_sub_issue": q1["without_sub_issue"]} for r in q1["sub_issues"]]
+    return {
+        "agg_issue": _replace_collection(db, "agg_issue", issues, window, built_at),
+        "agg_sub_issue": _replace_collection(db, "agg_sub_issue", sub_issues, window, built_at),
+        "agg_sub_issue_monthly": _replace_collection(
+            db, "agg_sub_issue_monthly", queries.sub_issue_trend(db, start=start, end=end),
+            window, built_at),
+        "agg_issue_by_sub_product": _replace_collection(
+            db, "agg_issue_by_sub_product", queries.issue_mix_by_sub_product(db, start, end),
+            window, built_at),
+    }
 
 
 def build_state_aggregates(db, window, built_at) -> dict:
@@ -77,10 +112,55 @@ def build_response_aggregates(db, window, built_at) -> dict:
     }
 
 
+def build_overview(db, window, built_at) -> dict:
+    """agg_overview: one document with the headline numbers of the dashboard."""
+    start, end = window
+    row = queries.overview(db, start, end)
+    return {"agg_overview": _replace_collection(db, "agg_overview", [row], window, built_at)}
+
+
+def _run_id(object_name: str, report: dict) -> str:
+    """'quality/run_id=20261124T101500Z.json' -> '20261124T101500Z'."""
+    file_name = object_name[len(QUALITY_PREFIX):-len(".json")]
+    if file_name.startswith("run_id="):
+        return file_name[len("run_id="):]
+    return report.get("run_id") or file_name
+
+
+def copy_quality_reports(db, client) -> int:
+    """Copy every JSON report under MinIO `quality/` into `quality_reports`.
+
+    Upsert with _id = run_id, so running it again updates instead of duplicating.
+    Other files (e.g. the `.keep` placeholder) are ignored. Returns reports copied.
+    """
+    copied = 0
+    for name in minio_client.list_objects(client, prefix=QUALITY_PREFIX):
+        if not name.endswith(".json"):
+            continue
+        report = json.loads(minio_client.download_bytes(client, name))
+        run_id = _run_id(name, report)
+        db["quality_reports"].replace_one(
+            {"_id": run_id}, {**report, "_id": run_id, "object": name}, upsert=True)
+        copied += 1
+    return copied
+
+
+def build_quality_reports(db, window, built_at) -> dict:
+    """quality_reports: copied from MinIO. If MinIO is down, skip (other builders go on)."""
+    try:
+        copied = copy_quality_reports(db, minio_client.get_client())
+    except (S3Error, HTTPError, OSError, KeyError) as exc:
+        # HTTPError/OSError: MinIO not reachable. KeyError: credentials not set.
+        raise BuilderSkipped(f"MinIO not reachable ({type(exc).__name__}: {exc})") from exc
+    return {"quality_reports": copied}
+
+
 BUILDERS = {
     "sub_issue": build_sub_issue_aggregates,
     "state": build_state_aggregates,
     "response": build_response_aggregates,
+    "overview": build_overview,
+    "quality": build_quality_reports,
 }
 
 
@@ -88,7 +168,8 @@ def build_aggregates(db) -> dict:
     """Run every builder on the same analysis window.
 
     Returns {"window": (start, end), "built": {collection: rows}, "skipped": [...]}.
-    A builder that raises anything other than NotImplementedError stops the run.
+    A builder that raises NotImplementedError or BuilderSkipped is listed in
+    "skipped" (the reason is printed); any other error stops the run.
     """
     window = queries.analysis_window(db)
     built_at = datetime.now(timezone.utc)
@@ -98,6 +179,10 @@ def build_aggregates(db) -> dict:
             result["built"].update(builder(db, window, built_at))
         except NotImplementedError:
             result["skipped"].append(name)
+            print(f"[aggregates] {name}: not implemented yet, skipped")
+        except BuilderSkipped as exc:
+            result["skipped"].append(name)
+            print(f"[aggregates] {name}: skipped, {exc}")
     return result
 
 
@@ -110,7 +195,7 @@ def main() -> int:
     for collection, rows in result["built"].items():
         print(f"[aggregates] {collection}: {rows} rows")
     if result["skipped"]:
-        print(f"[aggregates] not implemented yet, skipped: {', '.join(result['skipped'])}")
+        print(f"[aggregates] skipped: {', '.join(result['skipped'])}")
     return 0
 
 
