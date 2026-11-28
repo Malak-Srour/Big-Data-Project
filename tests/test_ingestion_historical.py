@@ -301,3 +301,22 @@ def test_retention_never_deletes_the_newest(client, sample_zip, monkeypatch):
     historical_load.apply_retention(client, keep=0)  # nonsense value -> still keeps one
     zips = [n for n in minio_client.list_objects(client, prefix="raw/historical/") if n.endswith(".zip")]
     assert zips == ["raw/historical/ingest_date=2026-11-02/complaints.csv.zip"]
+
+
+def test_second_file_on_the_same_day_gets_its_own_name(client, sample_zip, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    monkeypatch.setattr(historical_load, "KEEP_SNAPSHOTS", 5)
+    monkeypatch.setattr(historical_load, "utc_now", lambda: datetime(2026, 11, 5, tzinfo=timezone.utc))
+    first = historical_load.run(str(variant(sample_zip, "morning")), client=client, skip_scan=True)
+    second = historical_load.run(str(variant(sample_zip, "evening")), client=client, skip_scan=True)
+    assert first["object"] == "raw/historical/ingest_date=2026-11-05/complaints.csv.zip"
+    assert second["object"] == ("raw/historical/ingest_date=2026-11-05/"
+                                 f"complaints-{second['sha256'][:8]}.csv.zip")
+    assert minio_client.object_metadata(client, first["object"])["sha256"] == first["sha256"]  # not overwritten
+    # the newest upload wins, whatever its name (it sorts before complaints.csv.zip by name)
+    client.buckets["cfpb"][first["object"]].last_modified -= timedelta(minutes=5)
+    assert historical_load.newest_snapshot(client) == second["object"]
+    # retention keeps the newest one, not the one with the "biggest" name
+    assert historical_load.apply_retention(client, keep=1) == [first["object"]]
+    assert historical_load.newest_snapshot(client) == second["object"]

@@ -18,6 +18,11 @@ layer without downloading again:
 
     complaints.csv.zip  ->  cfpb/raw/historical/ingest_date=YYYY-MM-DD/complaints.csv.zip
 
+If a different file was already uploaded on the same UTC day, the new one is stored
+next to it as complaints-<first 8 hex of its SHA-256>.csv.zip (nothing is overwritten).
+"Newest snapshot" always means: newest ingest_date folder, then newest upload time
+(the object's last-modified time) inside that folder - see snapshots_newest_first().
+
 Steps:
     1. Cheap "nothing new" check (URL only): send a HEAD request and compare ETag /
        Last-Modified / Content-Length with the values stored on the newest raw
@@ -142,10 +147,23 @@ def is_unchanged(remote: dict, stored: dict) -> bool:
     return all(remote[name] == stored[name] for name in common)
 
 
+def snapshots_newest_first(client) -> list[str]:
+    """Raw snapshot ZIPs, newest first.
+
+    Sorted by the ingest_date folder, then by upload time (last-modified) inside the
+    folder, so a second upload on the same day ("complaints-<sha8>.csv.zip") counts
+    as newer than the first one, whatever its name.
+    """
+    zips = [obj for obj in client.list_objects(minio_client.bucket_name(), prefix=RAW_PREFIX, recursive=True)
+            if obj.object_name.endswith(".zip")]
+    zips.sort(key=lambda obj: (obj.object_name.rsplit("/", 1)[0], obj.last_modified), reverse=True)
+    return [obj.object_name for obj in zips]
+
+
 def newest_snapshot(client) -> str | None:
-    """Newest raw snapshot ZIP (object names sort by ingest_date)."""
-    zips = [n for n in minio_client.list_objects(client, prefix=RAW_PREFIX) if n.endswith(".zip")]
-    return max(zips) if zips else None
+    """Newest raw snapshot ZIP (see snapshots_newest_first)."""
+    zips = snapshots_newest_first(client)
+    return zips[0] if zips else None
 
 
 # --------------------------------------------------------------------------- 2. download
@@ -250,24 +268,26 @@ def find_existing_by_hash(client, sha256: str) -> str | None:
     return None
 
 
-def raw_object_name(ingest_date: date) -> str:
-    return f"{RAW_PREFIX}ingest_date={ingest_date.isoformat()}/{OBJECT_FILENAME}"
+def raw_object_name(ingest_date: date, sha256: str | None = None) -> str:
+    """raw/historical/ingest_date=YYYY-MM-DD/complaints.csv.zip
+
+    With ``sha256`` (used when today's name is already taken by a different file):
+    raw/historical/ingest_date=YYYY-MM-DD/complaints-<sha256[:8]>.csv.zip
+    """
+    filename = OBJECT_FILENAME if sha256 is None else f"complaints-{sha256[:8]}.csv.zip"
+    return f"{RAW_PREFIX}ingest_date={ingest_date.isoformat()}/{filename}"
 
 
 def apply_retention(client, keep: int | None = None) -> list[str]:
     """Keep the newest ``keep`` snapshots (at least 1), delete older ones. Returns the removed objects."""
     keep = max(1, KEEP_SNAPSHOTS if keep is None else keep)  # never delete the newest
-    snapshots = sorted(
-        (n for n in minio_client.list_objects(client, prefix=RAW_PREFIX) if n.endswith(".zip")),
-        reverse=True,  # newest first (names sort by ingest_date)
-    )
     removed = []
-    for old in snapshots[keep:]:
-        folder = old.rsplit("/", 1)[0] + "/"  # raw/historical/ingest_date=YYYY-MM-DD/
-        for name in minio_client.list_objects(client, prefix=folder):
-            minio_client.remove_object(client, name)
-            print(f"Retention: removed old snapshot object {name}")
-            removed.append(name)
+    # Only the old ZIP itself is deleted (not its whole folder): a newer snapshot of
+    # the same day may live in the same ingest_date folder.
+    for old in snapshots_newest_first(client)[keep:]:
+        minio_client.remove_object(client, old)
+        print(f"Retention: removed old snapshot object {old}")
+        removed.append(old)
     return removed
 
 
@@ -382,6 +402,9 @@ def run(source: str, skip_scan: bool = False, client=None, session=None,
 
         # 4. upload (with the validators for tomorrow's cheap check) + 5. retention
         object_name = raw_object_name(utc_now().date())
+        if minio_client.object_exists(client, object_name):  # a different file came in earlier today
+            object_name = raw_object_name(utc_now().date(), sha256)
+            print(f"A different snapshot was already uploaded today -> new name {object_name}")
         print(f"Uploading to {minio_client.bucket_name()}/{object_name} ...")
         metadata = {"sha256": sha256, "source": stored_source, "run_id": log.run_id}
         metadata.update({f"source-{name}": value for name, value in validators.items()})
