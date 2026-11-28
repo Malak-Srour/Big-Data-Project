@@ -37,8 +37,9 @@ How it works:
   historical on ties.
 - **Validation rules** (reason codes): `malformed_row`, `missing_complaint_id`,
   `missing_date_received`, `sent_before_received`, `unknown_state`.
-- Last real run (laptop, local mode): 1,243,359 Debt collection rows → 1,241,453 curated,
-  1,906 quarantined (0.15%: 1,754 `sent_before_received`, 152 `unknown_state`), 725 s.
+- Real runs (laptop, local mode): 2026-11-22: 1,243,359 Debt collection rows → 1,241,453
+  curated, 1,906 quarantined (0.15%: 1,754 `sent_before_received`, 152 `unknown_state`), 725 s.
+  2026-11-28: 1,248,220 → 1,246,312 curated, 1,908 quarantined (0.15%: 1,754 + 154), 1,299 s.
 
 Spark runs in **local mode** inside the `pipeline` container (Java 17 + PySpark 3.5.9,
 `SPARK_DRIVER_MEMORY`, default 2g). No cluster, no streaming.

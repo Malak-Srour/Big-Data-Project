@@ -22,7 +22,7 @@ the end-to-end test uses its own bucket `cfpb-e2e-test`.
 | `test_processing_transform.py` | 12 | Spark | Transformations, each validation rule, dedupe, curated columns, reading CSV and API pages, quality report |
 | `test_end_to_end.py` | 2 | Spark (+ MinIO for the second test) | sample → ZIP → historical_load → raw → spark_job → curated / quality, locally and through MinIO + S3A |
 | `test_database_indexes.py` | 5 | MongoDB | Indexes and the `$jsonSchema` validator on `complaints` |
-| `test_database_load.py` | 4 | MongoDB, Spark | Loading the dev sample: document shape, idempotent upserts, `load_runs` |
+| `test_database_load.py` | 7 | MongoDB, Spark | Loading the dev sample: document shape, idempotent upserts, `load_runs`; sync deletes complaints that left the curated layer, the safety limit blocks a large delete, a sample load never deletes |
 | `test_database_sub_issues.py` | 10 | MongoDB | Q1–Q3 queries, overview, `build_aggregates`, quality-report copy, `raw_manifest` builder (with `FakeMinio`), builders skipped when MinIO is down |
 | `test_database_states.py` | 6 | MongoDB | Analysis window (R2/R3), population file, Q4–Q5 queries and state aggregates |
 | `test_database_responses.py` | 5 | MongoDB | Q6–Q8 queries and response aggregates |

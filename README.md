@@ -10,8 +10,11 @@ cleans and checks them with PySpark, loads them into MongoDB, and shows the answ
 8 analytical questions in a Streamlit dashboard and an analysis notebook. Everything runs
 on one laptop with Docker Compose. A scheduler service repeats the pipeline once a day.
 
-> **Status:** all steps work on the real data (1,243,359 Debt collection rows in the bulk
-> file, 1,241,453 complaints in MongoDB). Measured timings: [docs/performance.md](docs/performance.md).
+> **Status:** all steps work on the real data. First load (2026-11-22): 1,243,359 Debt
+> collection rows → 1,241,453 curated → 1,241,453 in MongoDB. Incremental daily run
+> (2026-11-28, new CFPB file): 1,248,220 rows → 1,908 quarantined (0.15%) → 1,246,312
+> curated → 1,246,312 in MongoDB (in sync: 81 complaints that CFPB removed were deleted).
+> Measured timings: [docs/performance.md](docs/performance.md).
 
 ## Scope (Option 4)
 
@@ -21,6 +24,8 @@ on one laptop with Docker Compose. A scheduler service repeats the pipeline once
 | **Sources** | Full history: [complaints.csv.zip](https://files.consumerfinance.gov/ccdb/complaints.csv.zip) (republished every day) · Incremental: [CCDB API](https://cfpb.github.io/api/ccdb/api.html) · [Field reference](https://cfpb.github.io/api/ccdb/fields.html) |
 | **Analytical focus** | A. Sub-issue breakdown · B. Regional (state) variation · C. Company response categories |
 | **Processing style** | Batch + scheduled incremental ingestion. **No** streaming, ML or NLP |
+
+**Study guide** for the presentation: [docs/project_guide.html](docs/project_guide.html) (open the downloaded file in a browser; works offline).
 
 Questions: [docs/questions.md](docs/questions.md) · Metrics: [docs/metrics.md](docs/metrics.md) ·
 Fields: [docs/data_dictionary.md](docs/data_dictionary.md) ·
@@ -104,8 +109,8 @@ make ingest ZIP=data/complaints.csv.zip  # or: a copy you downloaded in a browse
 docker compose exec -T pipeline python -m ingestion.scheduler --once --steps process,load,aggregate
 ```
 
-Step 2 takes about 35 minutes on a laptop (Spark ~12 min, MongoDB load ~19 min,
-aggregates ~3 min). After that, `make pipeline` runs the normal daily batch once
+Step 2 takes about 35–40 minutes on a laptop (Spark 12–22 min, MongoDB load 12–19 min,
+aggregates 2–4 min; see `docs/performance.md`). After that, `make pipeline` runs the normal daily batch once
 (it skips the heavy steps when nothing new arrived).
 
 Open:
@@ -234,7 +239,10 @@ a browser) or `make sample` (streams from CFPB). Offline fallback:
   bulk file (~370 MB per new file). If the file host starts refusing GET too, getting a new
   file becomes a manual step (local inbox).
 - Spark recomputes the whole curated layer on every run (simple and idempotent, but ~12 min).
-- The MongoDB loader only upserts: a complaint that disappears from the source is not deleted.
+- The MongoDB loader deletes complaints that disappeared from the curated layer (CFPB
+  removes a few from its newer files), but only after a complete curated load and only up
+  to `LOAD_MAX_DELETE_SHARE` (default 1%) of the collection. A larger delete is refused
+  (nothing deleted, load fails) and needs a person to check the curated layer first.
 - `curated/` is overwritten in place (not an atomic swap): a Spark crash during the final
   write can leave it incomplete until the next good run.
 - No lock between the `scheduler` container and a manual `make pipeline`: do not start one

@@ -46,7 +46,7 @@ makes the job fail with a clear error instead of shifting columns silently.
 | `_ingested_at` | `_meta.ingested_at` | When the raw input was ingested; used by the dedupe (latest wins) |
 | `year`, `month` | not stored | Parquet partition folders `year=YYYY/month=M/` |
 | – | `_id` | = `complaint_id` (stored as a 64-bit integer) |
-| – | `_meta.load_run_id`, `_meta.loaded_at` | The MongoDB load (collection `load_runs`) |
+| – | `_meta.load_run_id`, `_meta.loaded_at` | The MongoDB load that last wrote the complaint (collection `load_runs`). After a complete curated load, complaints with an older `load_run_id` are no longer in the curated layer and are deleted (sync, `database/README.md`) |
 
 Dates are stored in MongoDB as datetimes at midnight UTC (MongoDB has no plain date type).
 Reference data for M6: `database/reference/state_population.json` (US Census 2020 resident

@@ -5,7 +5,7 @@
 
 The pages read only the small pre-aggregated collections built by
 `database/aggregates.py` (`agg_*`, `quality_reports`, `load_runs`, `raw_manifest`), never the
-1.2M-row `complaints` collection. Every chart states its date range and denominator,
+1.25M-row `complaints` collection. Every chart states its date range and denominator,
 has a table view with a download-as-CSV button, and carries the limitations note
 (`docs/metrics.md` R5/R6).
 

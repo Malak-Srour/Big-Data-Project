@@ -15,7 +15,7 @@ flowchart LR
         AC[api_collector.py]
         HL[historical_load.py<br/>full load + daily snapshot]
         SJ[spark_job.py<br/>filter, clean, validate, dedupe]
-        LM[load_mongo.py<br/>upsert, indexes, validator]
+        LM[load_mongo.py<br/>upsert + sync, indexes, validator]
         AG[aggregates.py<br/>dashboard collections]
     end
     subgraph MinIO[MinIO bucket cfpb]
@@ -81,8 +81,8 @@ Database `cfpb` (`MONGO_DB`).
 
 | Collection | Content | Written by | Read by |
 |---|---|---|---|
-| `complaints` | One document per complaint, `_id` = `complaint_id` (~1.24M). Retired always-null columns and the Parquet partition columns are not stored; lineage is in `_meta` | `load_mongo.py` | Query functions (notebook, aggregates) |
-| `load_runs` | One document per load: run id, source, times, rows read / inserted / matched / modified / rejected, status (`success`, `partial`, `failed`) | `load_mongo.py` | Dashboard "data last updated", Data quality page |
+| `complaints` | One document per complaint, `_id` = `complaint_id` (1,246,312 on 2026-11-28). Retired always-null columns and the Parquet partition columns are not stored; lineage is in `_meta` | `load_mongo.py` | Query functions (notebook, aggregates) |
+| `load_runs` | One document per load: run id, source, times, rows read / inserted / matched / modified / rejected, `stale_found` / `deleted` (sync), status (`success`, `partial`, `failed`) | `load_mongo.py` | Dashboard "data last updated", Data quality page |
 | `agg_issue`, `agg_sub_issue` | Q1 shares (+ the denominators and null counts on every row) | `aggregates.py` | Sub-issues page |
 | `agg_sub_issue_monthly` | Q2 monthly count and share of the month, top 5 sub-issues | `aggregates.py` | Sub-issues page |
 | `agg_issue_by_sub_product` | Q3 issue share per type of debt | `aggregates.py` | Sub-issues page |
@@ -129,8 +129,8 @@ Every Debt collection row is checked by the rules in `processing/transform.py`
 **5%** of the rows are quarantined (`--max-quarantine-share`, default 0.05), the job writes
 the quality report and the quarantine, but **does not overwrite `curated/`** (the previous
 good version stays) and ends with exit code 4 (the scheduler records `quality_gate_failed`
-and stops the run). Last real run: 1,906 of 1,243,359 rows
-quarantined (0.15%), gate passed.
+and stops the run). Real runs: 1,906 of 1,243,359 rows
+quarantined on 2026-11-22 and 1,908 of 1,248,220 on 2026-11-28 (0.15% both times), gate passed.
 
 ## The daily incremental run
 
@@ -185,7 +185,7 @@ sequenceDiagram
         K->>M: quality/, quarantine/, curated/ (if gate passed)
         S->>L: load
         L->>M: read curated/
-        L->>D: upsert complaints, record load_runs
+        L->>D: upsert complaints, delete the ones no longer curated, record load_runs
         S->>A: aggregate
         A->>D: read complaints, swap agg_* collections
         A->>M: read quality/ and the raw/ object list
@@ -237,7 +237,7 @@ day; run `make pipeline` by hand).
 | `collect` | Network errors, HTTP 429 and 5xx: up to 5 attempts, exponential backoff (2 s, 4 s, ...), honours `Retry-After` | HTTP 403 → exit 3 "blocked" (never retried, client never disguised). Other HTTP status or no high-water mark → exit 2. The high-water mark moves **only** when the whole run succeeded. Pages saved before the error stay in `raw/api/` and are deduplicated later |
 | `snapshot` | Network errors, 429 and 5xx: `CFPB_DOWNLOAD_ATTEMPTS` (default 5) attempts, backoff 5 s, 10 s, ...; after a broken connection the next attempt asks only for the missing bytes (HTTP Range + If-Range); size checked against Content-Length | URL refused or failed → local inbox file. No inbox file → exit 3 (blocked) or 2 (failed). Nothing is uploaded, nothing is deleted |
 | `process` | none | Exception → non-zero exit, curated layer of the last good run stays. Quality gate failed → exit 4 (`quality_gate_failed`), curated not overwritten. The unzipped snapshot is kept in `SPARK_STAGE_DIR/<sha256>/` for the next run; older staging folders are deleted |
-| `load` | none | Batches of 1,000 upserts, `ordered=False`: one bad document does not stop the batch. Documents refused by the validator → status `partial`, exit 1. Any error → `load_runs` document with status `failed` |
+| `load` | none | Batches of 1,000 upserts, `ordered=False`: one bad document does not stop the batch. Documents refused by the validator → status `partial`, exit 1 (and no sync). Sync would delete more than `LOAD_MAX_DELETE_SHARE` of the collection → nothing deleted, status `partial` with a `message`, exit 1. Any error → `load_runs` document with status `failed` |
 | `aggregate` | none | Builders that need MinIO (`quality`, `raw_manifest`) are skipped with a message if MinIO is down; the others still run. Any other error stops the step |
 
 Every MinIO-side step writes a run log with status `succeeded` / `failed` and the error
@@ -252,15 +252,16 @@ kept / cleared).
 | Historical load / snapshot | The SHA-256 of the file is compared with the `sha256` metadata of every raw snapshot: same bytes → no upload, result `unchanged`. For URL downloads the HTTP validators (ETag / Last-Modified) are checked first, so an unchanged file is not even downloaded. The high-water mark only moves forward |
 | API collector | Each run writes under its own `run_id=` folder. The 3-day overlap re-reads some complaints on purpose; the duplicates are removed by the Spark dedupe |
 | Spark job | Full recompute from the raw layer on every run (newest snapshot + all API pages), dedupe on `complaint_id` (latest ingestion wins, API before historical on ties), `curated/` overwritten. Same raw → same curated |
-| MongoDB load | `ReplaceOne(..., upsert=True)` on `_id` = `complaint_id`: a second load of the same data inserts nothing. Indexes and validator are created idempotently |
+| MongoDB load | `ReplaceOne(..., upsert=True)` on `_id` = `complaint_id`: a second load of the same data inserts nothing. Then the sync deletes the documents whose `_meta.load_run_id` is not this load's (no longer in the curated layer); a second run finds none. Indexes and validator are created idempotently |
 | Aggregates | Each collection is built in `<name>__tmp` and renamed over the old one (`dropTarget=True`), so readers never see a half-built collection. `quality_reports` is upserted on run id |
 
 Known limitations:
 
 - `curated/` is overwritten in place (not an atomic swap), so a Spark crash in the middle
   of the final write can leave it incomplete until the next good run.
-- The loader only upserts: it never deletes a complaint that disappeared from the curated
-  layer.
+- The loader's sync (deleting complaints that left the curated layer) is protected only by
+  a share limit (`LOAD_MAX_DELETE_SHARE`, default 1%): a broken read that loses fewer rows
+  than that would delete them. A larger delete is refused and must be checked by hand.
 - There is no lock between the `scheduler` container and a manual `make pipeline` (or
   `make process`) in the `pipeline` container: do not start one while the other runs.
 
@@ -275,7 +276,7 @@ Known limitations:
 - **Three acquisition routes** (API → bulk file URL → local inbox): the API refuses our
   client, the bulk file contains the same complaints.
 - **Pre-aggregated collections** for the dashboard: pages stay fast because they never scan
-  the 1.24M complaints.
+  the 1.25M complaints.
 - **MinIO image**: MinIO Inc. stopped publishing community Docker images and binaries in 2025
   (`minio/minio` and `minio/mc` can no longer be pulled). We use `pgsty/minio` / `pgsty/mc`,
   the Pigsty project's maintained build of the same open-source code, pinned by release tag.

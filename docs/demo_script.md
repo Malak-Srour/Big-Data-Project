@@ -54,7 +54,7 @@ In the MinIO console, open bucket `cfpb` and show:
 docker compose exec -T pipeline python -c "from ingestion.common import minio_client as m; c=m.get_client(); n=sorted(x for x in m.list_objects(c, prefix='quality/') if x.endswith('.json'))[-1]; print(n); print(m.download_bytes(c, n).decode())"
 ```
 
-**Say:** "Spark wrote this report: 1,243,359 debt collection rows in, 1,906 quarantined, that
+**Say:** "Spark wrote this report: 1,248,220 debt collection rows in, 1,908 quarantined, that
 is 0.15%; most of them have a 'date sent to company' before the 'date received'. The quality
 gate is 5%: above that, the job fails and the curated layer is not overwritten."
 
@@ -64,10 +64,11 @@ gate is 5%: above that, the job fails and the curated layer is not overwritten."
 docker compose exec -T pipeline python -c "from database.mongo_client import get_database; db=get_database(); [print(f'{n:28} {db[n].estimated_document_count():>10,}') for n in sorted(db.list_collection_names())]"
 ```
 
-**Say:** "`complaints` has about 1.24 million documents, `_id` is the complaint id, so loading
-twice never creates duplicates. The `agg_*` collections are small: they are what the
-dashboard reads. `load_runs` records every load, `quality_reports` is a copy of the Spark
-reports." (`raw_manifest` appears after the next aggregates build.)
+**Say:** "`complaints` has 1,246,312 documents, exactly the curated rows. `_id` is the
+complaint id, so loading twice never creates duplicates, and complaints that CFPB removes
+from its file are deleted by the loader (at most 1% per load, a safety limit). The `agg_*`
+collections are small: they are what the dashboard reads. `load_runs` records every load,
+`quality_reports` is a copy of the Spark reports, `raw_manifest` lists the raw files."
 
 ### 5. `make pipeline`: the daily run (1.5 min)
 
@@ -88,7 +89,7 @@ Expected output (each step prints its output when it ends):
 disguise our client. The scheduler then uses route 2, the official daily bulk file. The host
 refuses HEAD but accepts GET, so we send a conditional GET and compare the ETag and
 Last-Modified with the file we already have, before downloading the body. Nothing new today,
-so the three heavy steps, about 35 minutes of CPU, are skipped. If the file URL is blocked
+so the three heavy steps, about 35–40 minutes of CPU, are skipped. If the file URL is blocked
 too, route 3 is a local inbox: a file downloaded by hand into `data/`."
 
 If the output shows a new download instead, see "If something fails" below.
@@ -97,7 +98,7 @@ If the output shows a new download instead, see "If something fails" below.
 
 Open <http://localhost:8501>.
 
-- **Home:** "1,063,797 complaints in the analysis window May 2017 – September 2026. The
+- **Home:** "1,063,945 complaints in the analysis window May 2017 – September 2026. The
   window ends two months before the newest complaint because recent months are incomplete.
   The 'data last updated' line shows the load time, the aggregates build time and the newest
   complaint date."
@@ -121,7 +122,7 @@ Show `analytics/analysis.ipynb` (already executed).
 **Say:** "The notebook answers Q1–Q8 with tables, charts and a written finding each. It calls
 the same functions in `database/queries.py` as the aggregates, so the dashboard and the
 notebook cannot disagree. Section 5 cross-checks the numbers with the dashboard
-collections. `make notebook` re-runs it in about 3 minutes."
+collections. `make notebook` re-runs it in about 4 minutes."
 
 ### 8. Tests (0.5 min)
 
