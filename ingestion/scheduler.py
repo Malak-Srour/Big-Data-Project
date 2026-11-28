@@ -7,6 +7,7 @@ Runs the steps in order, once a day at PIPELINE_RUN_AT (UTC, "HH:MM", default 02
     1. collect   python -m ingestion.api_collector   new API pages -> raw/api/
     2. process   python -m processing.spark_job      raw -> curated + quarantine + quality
     3. load      python -m database.load_mongo       curated -> MongoDB (Zahraa's step)
+    4. aggregate python -m database.aggregates      MongoDB -> dashboard collections (agg_*)
 
 Why this design (instead of cron or Airflow)?
   * a plain Python loop in its own compose service: no extra software, logs in
@@ -36,8 +37,9 @@ STEPS = {
     "collect": [sys.executable, "-m", "ingestion.api_collector"],
     "process": [sys.executable, "-m", "processing.spark_job"],
     "load": [sys.executable, "-m", "database.load_mongo"],
+    "aggregate": [sys.executable, "-m", "database.aggregates"],
 }
-DEFAULT_STEPS = os.getenv("PIPELINE_STEPS", "collect,process,load")
+DEFAULT_STEPS = os.getenv("PIPELINE_STEPS", "collect,process,load,aggregate")
 RUN_AT = os.getenv("PIPELINE_RUN_AT", "02:00")
 HEARTBEAT = Path(os.getenv("SCHEDULER_HEARTBEAT", "/tmp/scheduler_heartbeat"))
 

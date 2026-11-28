@@ -16,4 +16,7 @@ deduplication, data quality, quarantine).
 | 2026-11-22 | M2 First real historical load | MinIO `raw/historical/` | | 1,243,359 Debt collection rows, newest 2026-11-20 (200 s) |
 | 2026-11-22 | M4 First real Spark run | MinIO `curated/`, `quarantine/`, `quality/` | | 1,241,453 curated rows (2013-07-10 to 2026-11-20); 1,906 quarantined (0.15%: 1,754 sent before received, 152 unknown state); 0 duplicates; gate passed (725 s) |
 | 2026-11-22 | M7 First end-to-end run with Zahraa's loader | MinIO `curated/` → MongoDB `complaints` | | Merged main (Z1–Z3) into my branch, 58 tests pass; 1,241,453 rows loaded, 0 rejected, counts match curated exactly (1,125 s) |
+| 2026-11-27 | M5 Live API test | `ingestion/api_collector.py` | | CFPB API answers HTTP 403 to the collector (honest User-Agent); failure recorded in a run log, no workaround used. Fallback to the daily ZIP planned |
+| 2026-11-28 | Analysis split agreed: Malak owns sections B (states, Q4-Q5) and C (responses, Q6-Q8) end to end | `database/queries.py` | | Shared helpers (analysis window R2/R3, R5, R6) + one aggregates builder per section so both of us work in parallel |
+| 2026-11-28 | Q4/Q5 state queries + `agg_state`, `agg_state_issue_mix`; aggregate step in the scheduler | `database/queries.py`, `database/aggregates.py`, `database/reference/state_population.json`, `ingestion/scheduler.py`, `tests/test_database_states.py` | | Census 2020 resident population (50 states + DC). Real run: window 2017-05-01 to 2026-09-30, 62 state codes, 404 state x issue rows (59 s); 64 tests pass |
 | | | | | |

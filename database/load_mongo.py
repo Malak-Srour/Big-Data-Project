@@ -272,9 +272,11 @@ def load_complaints(db: Database, documents) -> dict:
     return stats
 
 
-def build_aggregates(db) -> None:
-    """TODO (Z4): (re)build the pre-aggregated collections used by the dashboard."""
-    raise NotImplementedError
+def build_aggregates(db) -> dict:
+    """(Re)build the pre-aggregated dashboard collections: see database/aggregates.py."""
+    from database.aggregates import build_aggregates as _build
+
+    return _build(db)
 
 
 # ---------------------------------------------------------------------------

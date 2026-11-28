@@ -1,30 +1,191 @@
 """Reusable MongoDB queries for the analysis notebook and the dashboard.
 
-Owner: Zahraa (database + analytics lead).
+One function per question in docs/questions.md, using the metric definitions in
+docs/metrics.md. Every function reads collection `complaints` and returns plain
+Python (lists of dicts), ready for pandas / Streamlit.
 
-Each function will return a list of dicts (or a pandas DataFrame) ready to plot.
-They map one-to-one to the questions in docs/questions.md and the metrics in
-docs/metrics.md. NOT implemented yet.
+Ownership (split agreed on 2026-11-28, each section is owned end to end):
+    Shared helpers (analysis window, small-group rule)   Malak + Zahraa
+    A. Sub-issue breakdown       Q1-Q3                   Zahraa
+    B. Regional (state) variation Q4-Q5                  Malak
+    C. Company response categories Q6-Q8                 Malak
+
+Dates: `start` is inclusive, `end` is EXCLUSIVE (the first day after the window).
+When they are None, the analysis window of metrics.md R2/R3 is used.
 """
 
 from __future__ import annotations
 
+import json
+from datetime import datetime
+from functools import lru_cache
+from pathlib import Path
+
+COMPLAINTS = "complaints"
+
+# ---------------------------------------------------------------------------
+# Shared helpers (common rules, docs/metrics.md section 1)
+# ---------------------------------------------------------------------------
+
+WINDOW_START = datetime(2017, 5, 1)  # R2: first full month of the revised categories
+MIN_GROUP_SIZE = 100  # R5: shares are only shown for groups with >= 100 complaints
+LIMITATIONS_NOTE = (  # R6: shown under every chart and report section
+    "Published complaints only; counts do not measure company quality, "
+    "market share or the true prevalence of problems."
+)
+POPULATION_FILE = Path(__file__).resolve().parent / "reference" / "state_population.json"
+
+
+def _month_start(year: int, month: int) -> datetime:
+    """First day of a month; month may be <= 0 (it rolls back into earlier years)."""
+    year, month = year + (month - 1) // 12, (month - 1) % 12 + 1
+    return datetime(year, month, 1)
+
+
+def analysis_window(db) -> tuple[datetime, datetime]:
+    """R2/R3: (start, end_exclusive) of the analysis window.
+
+    The window ends on the last day of month M-2, where M is the month of the newest
+    `date_received` in the data, so end_exclusive = first day of month M-1.
+    Example: newest complaint on 20 Nov 2026 -> window 2017-05-01 .. 2026-09-30.
+    """
+    newest = db[COMPLAINTS].find_one(
+        {"date_received": {"$ne": None}}, {"date_received": 1}, sort=[("date_received", -1)]
+    )
+    if newest is None:
+        raise ValueError("collection 'complaints' is empty: load the data first")
+    latest = newest["date_received"]
+    return WINDOW_START, _month_start(latest.year, latest.month - 1)
+
+
+def _window_match(db, start, end) -> dict:
+    """$match stage for the window; missing bounds come from analysis_window()."""
+    if start is None or end is None:
+        default_start, default_end = analysis_window(db)
+        start, end = start or default_start, end or default_end
+    return {"$match": {"date_received": {"$gte": start, "$lt": end}}}
+
+
+@lru_cache(maxsize=1)
+def state_population() -> dict[str, int]:
+    """Census 2020 resident population, 50 states + DC (metrics.md M6)."""
+    return json.loads(POPULATION_FILE.read_text(encoding="utf-8"))["population"]
+
+
+# ---------------------------------------------------------------------------
+# A. Sub-issue breakdown (Q1-Q3) - owner: Zahraa
+# ---------------------------------------------------------------------------
 
 def top_sub_issues(db, start=None, end=None, limit: int = 10):
-    """TODO: Q1 - most frequent sub-issues (count + share) in a date range."""
+    """TODO (Zahraa): Q1 - issue and sub-issue shares (M1, M2)."""
     raise NotImplementedError
 
 
 def sub_issue_trend(db, sub_issues: list[str], freq: str = "month"):
-    """TODO: Q2 - monthly counts for selected sub-issues."""
+    """TODO (Zahraa): Q2 - monthly counts of the top sub-issues (M3)."""
     raise NotImplementedError
 
 
-def complaints_by_state(db, start=None, end=None):
-    """TODO: Q3 - complaints per state (and per 100k residents once population is joined)."""
+def issue_mix_by_sub_product(db, start=None, end=None):
+    """TODO (Zahraa): Q3 - issue share by type of debt (M4)."""
     raise NotImplementedError
 
+
+# ---------------------------------------------------------------------------
+# B. Regional (state) variation (Q4-Q5) - owner: Malak
+# ---------------------------------------------------------------------------
+
+def complaints_by_state(db, start=None, end=None) -> list[dict]:
+    """Q4 - complaints per state (M5) and per 100,000 residents (M6).
+
+    One row per state code found in the data, largest count first:
+        {"state", "complaints", "population", "per_100k"}
+    `population` / `per_100k` are None for territories, military codes and the
+    row with state = None (complaints without a state), which M5 reports separately.
+    """
+    pipeline = [
+        _window_match(db, start, end),
+        {"$group": {"_id": "$state", "complaints": {"$sum": 1}}},
+        {"$sort": {"complaints": -1}},
+    ]
+    population = state_population()
+    rows = []
+    for doc in db[COMPLAINTS].aggregate(pipeline):
+        pop = population.get(doc["_id"])
+        rows.append({
+            "state": doc["_id"],
+            "complaints": doc["complaints"],
+            "population": pop,
+            "per_100k": round(doc["complaints"] / pop * 100_000, 2) if pop else None,
+        })
+    return rows
+
+
+def issue_mix_vs_national(db, start=None, end=None, top_n: int | None = None) -> list[dict]:
+    """Q5 - how each state's issue mix differs from the national mix (M7).
+
+    For every state and issue: the issue's share in the state, its national share,
+    and the difference in percentage points (state - national). Complaints without
+    a state or an issue are left out of the shares (R4). States with fewer than
+    MIN_GROUP_SIZE complaints get shares = None and too_few = True (R5).
+
+    Rows are sorted by state, then by the absolute difference (largest first);
+    `top_n` keeps only the N most different issues per state.
+        {"state", "issue", "state_complaints", "count", "state_share_pct",
+         "national_share_pct", "diff_pp", "too_few"}
+    """
+    pipeline = [
+        _window_match(db, start, end),
+        {"$match": {"state": {"$ne": None}, "issue": {"$ne": None}}},
+        {"$group": {"_id": {"state": "$state", "issue": "$issue"}, "count": {"$sum": 1}}},
+    ]
+    counts = [(d["_id"]["state"], d["_id"]["issue"], d["count"])
+              for d in db[COMPLAINTS].aggregate(pipeline)]
+
+    national: dict[str, int] = {}
+    per_state: dict[str, int] = {}
+    for state, issue, n in counts:
+        national[issue] = national.get(issue, 0) + n
+        per_state[state] = per_state.get(state, 0) + n
+    national_total = sum(national.values())
+
+    by_state: dict[str, list[dict]] = {}
+    for state, issue, n in counts:
+        too_few = per_state[state] < MIN_GROUP_SIZE
+        national_pct = 100 * national[issue] / national_total
+        state_pct = None if too_few else 100 * n / per_state[state]
+        by_state.setdefault(state, []).append({
+            "state": state,
+            "issue": issue,
+            "state_complaints": per_state[state],
+            "count": n,
+            "state_share_pct": None if too_few else round(state_pct, 2),
+            "national_share_pct": round(national_pct, 2),
+            "diff_pp": None if too_few else round(state_pct - national_pct, 2),
+            "too_few": too_few,
+        })
+
+    rows = []
+    for state in sorted(by_state):
+        group = sorted(by_state[state], key=lambda r: -abs(r["diff_pp"] or 0))
+        rows.extend(group[:top_n] if top_n else group)
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# C. Company response categories (Q6-Q8) - owner: Malak
+# ---------------------------------------------------------------------------
 
 def response_categories(db, start=None, end=None, state: str | None = None):
-    """TODO: Q4 - share of each company response category, and the timely-response rate."""
+    """TODO (Malak): Q6 - response category shares and relief rate (M8, M9)."""
+    raise NotImplementedError
+
+
+def timely_rate(db, start=None, end=None, by: str | None = None):
+    """TODO (Malak): Q7 - timely response rate overall / by state / by month (M10)."""
+    raise NotImplementedError
+
+
+def response_by_issue(db, start=None, end=None):
+    """TODO (Malak): Q8 - response categories and relief rate per issue (M8, M9)."""
     raise NotImplementedError
