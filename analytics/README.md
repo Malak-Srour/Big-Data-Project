@@ -42,5 +42,6 @@ make notebook
 ```
 
 This runs every cell inside the `pipeline` container and saves the outputs (tables and PNG
-charts) into the notebook. It takes about 3 minutes (each query scans ~1.1M complaints).
+charts) into the notebook. It takes about 4 minutes (230 s on 2026-11-28; the queries read the ~1.06M complaints of the
+analysis window).
 Commit the executed notebook so the results can be read on GitHub without running it.
