@@ -32,6 +32,13 @@ Nothing new -> no heavy work:
     collect blocked or without pages), process / load / aggregate are skipped and
     the reason is recorded (they take ~40 minutes of laptop CPU). --force runs them.
 
+Catching up after a failed day ("pending" flag in MinIO):
+    When an ingestion step brings new data, the scheduler writes
+    state/pipeline_pending.json ("the raw layer is ahead of the serving layer").
+    It is deleted only when process, load AND aggregate all succeeded in one run.
+    While it exists, the heavy steps run even if today's ingestion is "unchanged",
+    so a day whose Spark job / load / aggregation failed is caught up the next day.
+
 Behaviour (default steps; "snapshot" = URL, else local inbox):
     collect     snapshot                          -> process, load, aggregate
     succeeded   (not run)                            run
@@ -44,8 +51,10 @@ Behaviour (default steps; "snapshot" = URL, else local inbox):
     failed      (not run)                            not run, run FAILED
 
 Step statuses: succeeded, unchanged (exit 0 + "result=unchanged" printed), blocked
-(exit 3), skipped (placeholder code raising NotImplementedError, or no new data),
-failed (any other non-zero exit).
+(exit 3 from collect / snapshot only), quality_gate_failed (exit 4 from process: too
+many rows quarantined, curated layer left unchanged, run stops), skipped (no new
+data), failed (any other non-zero exit). A step's output is streamed line by line
+while it runs.
 
 Why this design (instead of cron or Airflow)?
   * a plain Python loop in its own compose service: no extra software, logs in
@@ -80,7 +89,10 @@ STEPS = {
 }
 INGESTION_STEPS = ("collect", "snapshot")        # bring new data into the raw layer
 HEAVY_STEPS = ("process", "load", "aggregate")   # skipped when there is nothing new
-EXIT_BLOCKED = 3                                 # "access refused" (collector, snapshot)
+EXIT_BLOCKED = 3                                 # "access refused" (collect, snapshot only)
+EXIT_QUALITY_GATE = 4                            # processing.spark_job: quality gate failed
+STOP_STATUSES = ("failed", "blocked", "quality_gate_failed")
+PENDING_OBJECT = "state/pipeline_pending.json"   # exists = raw layer ahead of the serving layer
 
 DEFAULT_STEPS = os.getenv("PIPELINE_STEPS", "collect,process,load,aggregate")
 RUN_AT = os.getenv("PIPELINE_RUN_AT", "02:00")
@@ -93,16 +105,32 @@ class PipelineFailed(RuntimeError):
 
 
 def run_step(name: str, cmd: list[str]) -> str:
-    """Run one step; returns "succeeded", "unchanged", "blocked", "skipped" or "failed"."""
+    """Run one step; returns "succeeded", "unchanged", "blocked", "quality_gate_failed",
+    "skipped" or "failed".
+
+    The child's output (stderr merged into stdout) is printed line by line while it
+    runs, so long steps never look stuck. PYTHONUNBUFFERED makes the child send each
+    line at once instead of buffering it.
+    """
     print(f"[scheduler] >>> {name}: {' '.join(cmd[1:])}", flush=True)
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    sys.stdout.write(proc.stdout)
-    sys.stderr.write(proc.stderr)
-    if proc.returncode == 0:
-        return "unchanged" if "result=unchanged" in proc.stdout else "succeeded"
-    if proc.returncode == EXIT_BLOCKED:
+    unchanged = not_implemented = False
+    env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          errors="replace", env=env) as proc:
+        for line in proc.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            unchanged = unchanged or "result=unchanged" in line
+            not_implemented = not_implemented or "NotImplementedError" in line
+    code = proc.returncode
+    if code == 0:
+        return "unchanged" if unchanged else "succeeded"
+    if code == EXIT_BLOCKED and name in INGESTION_STEPS:
         return "blocked"
-    if "NotImplementedError" in proc.stderr:
+    if code == EXIT_QUALITY_GATE and name == "process":
+        print("[scheduler] quality gate failed: curated layer left unchanged", flush=True)
+        return "quality_gate_failed"
+    if not_implemented:  # safety net from the early project phase; all steps are implemented now
         print(f"[scheduler] {name} is not implemented yet -> skipped", flush=True)
         return "skipped"
     return "failed"
@@ -126,11 +154,26 @@ def run_pipeline(steps: list[str], force: bool = False) -> dict:
     except Exception as exc:  # noqa: BLE001 - still run the steps, they log their own errors
         print(f"[scheduler] MinIO not available for the run log: {exc}")
         client = None
+    pending = read_pending(client)
+    if pending:
+        notes.append(f"raw layer ahead of the serving layer since {pending.get('since')} "
+                     "(an earlier run did not finish): heavy steps will run")
+        print(f"[scheduler] {notes[-1]}", flush=True)
+
+    def _ingested(name: str) -> None:
+        """After an ingestion step: remember that new raw data waits for the heavy steps."""
+        nonlocal pending
+        if results.get(name) == "succeeded" and client is not None:
+            pending = pending or {"since": datetime.now(timezone.utc).isoformat()}
+            pending["last_new_data_by"] = name
+            write_pending(client, pending)
+            notes.append(f"new raw data from {name} -> {PENDING_OBJECT} set")
 
     def _run():
         for name in steps:
-            # Heavy steps are pointless when nothing new arrived (unless --force).
-            if name in HEAVY_STEPS and not force and nothing_new(results):
+            # Heavy steps are pointless when nothing new arrived (unless --force),
+            # except when an earlier run left new raw data unprocessed (pending).
+            if name in HEAVY_STEPS and not force and not pending and nothing_new(results):
                 results[name] = "skipped"
                 ingested = ", ".join(f"{s}: {results[s]}" for s in INGESTION_STEPS if s in results)
                 notes.append(f"{name} skipped: no new data ({ingested}); use --force to run it anyway")
@@ -149,13 +192,23 @@ def run_pipeline(steps: list[str], force: bool = False) -> dict:
                 notes.append("collect blocked by the API -> fallback to the daily bulk snapshot")
                 print(f"[scheduler] {notes[-1]}", flush=True)
                 results["snapshot"] = run_step("snapshot", STEPS["snapshot"])
-                if results["snapshot"] in ("failed", "blocked"):
+                if results["snapshot"] in STOP_STATUSES:
                     raise PipelineFailed(f"collect blocked and snapshot {results['snapshot']}; "
                                          "later steps not run")
+                _ingested("snapshot")
                 continue
 
-            if results[name] in ("failed", "blocked"):
+            if results[name] in STOP_STATUSES:
+                if pending:
+                    notes.append(f"{PENDING_OBJECT} kept: the serving layer is not up to date")
                 raise PipelineFailed(f"step {name!r} {results[name]}; later steps not run")
+            _ingested(name)
+
+        # Every heavy step succeeded: the serving layer has caught up with the raw layer.
+        if pending and all(results.get(s) == "succeeded" for s in HEAVY_STEPS):
+            clear_pending(client)
+            notes.append(f"all heavy steps succeeded -> {PENDING_OBJECT} cleared")
+            print(f"[scheduler] {notes[-1]}", flush=True)
 
     if client is None:
         _run()
@@ -164,6 +217,31 @@ def run_pipeline(steps: list[str], force: bool = False) -> dict:
             log.details.update({"steps": results, "notes": notes, "force": force})
             _run()
     return results
+
+
+def read_pending(client) -> dict | None:
+    """The pending flag if an earlier run left new raw data unprocessed, else None."""
+    if client is None:
+        return None
+    from ingestion.common.state import read_json
+
+    try:
+        return read_json(client, PENDING_OBJECT)
+    except Exception as exc:  # noqa: BLE001 - an unreadable flag must not stop the run
+        print(f"[scheduler] could not read {PENDING_OBJECT}: {exc}")
+        return None
+
+
+def write_pending(client, payload: dict) -> None:
+    from ingestion.common.state import write_json
+
+    write_json(client, PENDING_OBJECT, payload)
+
+
+def clear_pending(client) -> None:
+    from ingestion.common import minio_client
+
+    minio_client.remove_object(client, PENDING_OBJECT)
 
 
 def seconds_until(run_at: str, now: datetime | None = None) -> float:
