@@ -16,7 +16,8 @@ little different: always read them from the screen.
    the load and the aggregates (~35 min). Doing it **before** the demo means that the live
    `make pipeline` in step 5 finds "nothing new" and finishes in seconds.
 3. Run the tests once: `make test` (= `docker compose exec -T pipeline pytest -v tests`).
-4. Open these tabs: dashboard <http://localhost:8501>, MinIO console <http://localhost:9001>
+4. Open these tabs: dashboard <http://localhost:8501> (8501 by default; 8502 if `DASHBOARD_PORT=8502`
+   is set in `.env`, as on the team laptop), MinIO console <http://localhost:9001>
    (log in with `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` from `.env`), and
    `analytics/analysis.ipynb` (on GitHub or in VS Code; it is saved with its outputs).
 5. Make sure no scheduled run starts during the demo (`PIPELINE_RUN_AT`, default 02:00 UTC).
@@ -96,7 +97,7 @@ If the output shows a new download instead, see "If something fails" below.
 
 ### 6. The dashboard (2.5 min)
 
-Open <http://localhost:8501>.
+Open <http://localhost:8501> (or the port set in `DASHBOARD_PORT`, e.g. <http://localhost:8502>).
 
 - **Home:** "1,063,945 complaints in the analysis window May 2017 – September 2026. The
   window ends two months before the newest complaint because recent months are incomplete.
