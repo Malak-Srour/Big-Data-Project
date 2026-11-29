@@ -91,7 +91,8 @@ def home() -> None:
               help=f"All debt collection complaints in MongoDB, received "
                    f"{pd.Timestamp(o['oldest_date_received']).date()} to "
                    f"{pd.Timestamp(o['newest_date_received']).date()}.")
-    c3.metric("Analysis window", f"{first_day:%b %Y} – {last_day:%b %Y}",
+    # Short value (years only) so the tile is never cut off; full dates in the caption below.
+    c3.metric("Analysis window", f"{first_day:%Y}–{last_day:%Y}",
               help=f"Complaints received {first_day.date()} to {last_day.date()}. Starts May "
                    "2017 (revised CFPB categories); ends two months before the newest "
                    "complaint because recent months are incomplete.")
@@ -101,6 +102,8 @@ def home() -> None:
     c5.metric("Companies", f"{int(o['companies']):,}",
               help="Companies with at least one published complaint in the window. Complaint "
                    "counts per company reflect size and market share, not behaviour.")
+    st.caption(f"Analysis window: complaints received {first_day.date()} to {last_day.date()} "
+               "(both days included). Every chart and share uses this window.")
     last_updated()
 
     # --- Key findings: one per section, computed from the aggregates ------------

@@ -185,8 +185,11 @@ def lines(df: pd.DataFrame, x: str, y: str, series: str | None, y_title: str,
         tooltip=tooltip,
     )
     # Lines plus invisible points, so the tooltip works anywhere along the line.
+    # Streamlit fits the legend inside the chart height, so each legend row gets extra
+    # room; otherwise a 5-line legend squeezes the plot into a flat strip.
+    legend_rows = 0 if series is None else len(domain or [])
     return (base.mark_line(strokeWidth=2) + base.mark_point(size=40, opacity=0)).properties(
-        height=380)
+        height=380 + 30 * legend_rows)
 
 
 def zero_rule() -> alt.Chart:

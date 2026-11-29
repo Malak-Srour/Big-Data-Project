@@ -161,7 +161,8 @@ if require(by_issue, "response-by-issue aggregates"):
         .encode(
             x=alt.X("share_pct:Q", stack=True, title="Share of final responses (%)",
                     axis=alt.Axis(format=".0f", grid=True)),
-            y=alt.Y("issue:N", sort=order, title=None, axis=alt.Axis(labelLimit=380)),
+            y=alt.Y("issue:N", sort=order, title=None,
+                    axis=alt.Axis(labelLimit=380, labelOverlap=False)),
             color=alt.Color("relief:N", title=None,
                             scale=alt.Scale(domain=kinds, range=SERIES[:2]),
                             legend=alt.Legend(orient="top")),
@@ -173,7 +174,7 @@ if require(by_issue, "response-by-issue aggregates"):
                      alt.Tooltip("final_responses", title="Final responses", format=",")],
         )
         .transform_calculate(relief_rank="datum.relief == 'Non-monetary relief' ? 0 : 1")
-        .properties(height=max(160, 40 * len(shown)))
+        .properties(height=max(200, 44 * len(shown) + 80))  # + room for legend and axis
     )
     show(chart)
     st.caption(f"Relief rate per issue, complaints received {window} (denominator: final "
