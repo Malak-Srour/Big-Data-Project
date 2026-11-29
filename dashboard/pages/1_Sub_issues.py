@@ -159,8 +159,9 @@ if require(mix, "issue-by-type-of-debt aggregates"):
             .mark_rect(cornerRadius=2)
             .encode(
                 x=alt.X("issue:N", title=None, sort="-color",
-                        axis=alt.Axis(labelAngle=-30, labelLimit=220)),
-                y=alt.Y("sub_product:N", title=None, sort=sizes["sub_product"].tolist()),
+                        axis=alt.Axis(labelAngle=-30, labelLimit=340, labelOverlap=False)),
+                y=alt.Y("sub_product:N", title=None, sort=sizes["sub_product"].tolist(),
+                        axis=alt.Axis(labelLimit=260, labelOverlap=False)),
                 color=alt.Color("share_pct:Q", title="Share (%)",
                                 scale=alt.Scale(range=["#eef4fc", BLUE])),
                 tooltip=[alt.Tooltip("sub_product", title="Type of debt"),
@@ -169,7 +170,7 @@ if require(mix, "issue-by-type-of-debt aggregates"):
                          alt.Tooltip("count", title="Complaints", format=","),
                          alt.Tooltip("sub_product_complaints", title="Type total", format=",")],
             )
-            .properties(height=36 * shown["sub_product"].nunique())
+            .properties(height=36 * shown["sub_product"].nunique() + 160)  # + room for x labels
         )
         show(grid)
     st.caption("'I do not know' and 'Other debt' are kept as their own types (they are large).")
