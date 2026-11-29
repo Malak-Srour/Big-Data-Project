@@ -162,7 +162,8 @@ def hbar(df: pd.DataFrame, x: str, y: str, x_title: str, tooltip: list,
                     axis=alt.Axis(labelLimit=380, labelOverlap=False)),
             tooltip=tooltip,
         )
-        .properties(height=max(160, height_per_bar * len(df)))
+        # Streamlit fits the axis into the height too, so add room for it (bars stay readable).
+        .properties(height=max(160, height_per_bar * len(df) + 50))
     )
 
 
@@ -217,7 +218,8 @@ def diverging(df: pd.DataFrame, x: str, y: str, x_title: str, tooltip: list,
             tooltip=tooltip,
         )
     )
-    return (bars + zero_rule()).properties(height=max(160, 34 * len(data)))
+    # + room for the legend on top and the axis below, so few bars are not squeezed.
+    return (bars + zero_rule()).properties(height=max(160, 34 * len(data) + 90))
 
 
 def _inline_data(spec: dict) -> dict:
