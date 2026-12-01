@@ -27,6 +27,8 @@ on one laptop with Docker Compose. A scheduler service repeats the pipeline once
 
 **Study guide** for the presentation: [docs/project_guide.html](docs/project_guide.html) (open the downloaded file in a browser; works offline).
 
+**Slides** for the presentation: [docs/demo.html](docs/demo.html) (animated diagrams and the 8 answers; arrow keys or Space to step, `P` present mode, `F` full screen; works offline).
+
 Questions: [docs/questions.md](docs/questions.md) · Metrics: [docs/metrics.md](docs/metrics.md) ·
 Fields: [docs/data_dictionary.md](docs/data_dictionary.md) ·
 Architecture: [docs/architecture.md](docs/architecture.md) · Demo: [docs/demo_script.md](docs/demo_script.md)

@@ -7,6 +7,8 @@ in a terminal (Git Bash, macOS/Linux shell or WSL). Without GNU make, use the
 The example numbers below come from the data of 2026-11-28. After a new run they can be a
 little different: always read them from the screen.
 
+Slides: [`docs/demo.html`](demo.html) (open it in a browser; `P` = present mode, arrow keys or Space to step).
+
 ## Before the demo (the same day, not live)
 
 1. Start the stack and check that everything is healthy:
