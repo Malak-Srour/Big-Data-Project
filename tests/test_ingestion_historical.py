@@ -289,7 +289,10 @@ def test_retention_keeps_newest_snapshots(client, sample_zip, monkeypatch):
     zips = [n for n in minio_client.list_objects(client, prefix="raw/historical/") if n.endswith(".zip")]
     assert zips == ["raw/historical/ingest_date=2026-11-02/complaints.csv.zip",
                     "raw/historical/ingest_date=2026-11-03/complaints.csv.zip"]
-    assert details["retention_removed"] == ["raw/historical/ingest_date=2026-11-01/complaints.csv.zip"]
+    old = "raw/historical/ingest_date=2026-11-01/"
+    assert details["retention_removed"] == [old + "complaints.csv.zip", old + "complaints.csv.gz",
+                                            old + "manifest.json"]       # the whole old snapshot
+    assert not minio_client.list_objects(client, prefix=old)
 
 
 def test_retention_never_deletes_the_newest(client, sample_zip, monkeypatch):
@@ -318,5 +321,10 @@ def test_second_file_on_the_same_day_gets_its_own_name(client, sample_zip, monke
     client.buckets["cfpb"][first["object"]].last_modified -= timedelta(minutes=5)
     assert historical_load.newest_snapshot(client) == second["object"]
     # retention keeps the newest one, not the one with the "biggest" name
-    assert historical_load.apply_retention(client, keep=1) == [first["object"]]
+    folder = "raw/historical/ingest_date=2026-11-05/"
+    assert historical_load.apply_retention(client, keep=1) == [
+        first["object"], folder + "complaints.csv.gz", folder + "manifest.json"]
     assert historical_load.newest_snapshot(client) == second["object"]
+    tag = second["sha256"][:8]   # the second file's companions carry its own name tag and stay
+    assert sorted(minio_client.list_objects(client, prefix=folder)) == [
+        f"{folder}complaints-{tag}.csv.gz", f"{folder}complaints-{tag}.csv.zip", f"{folder}manifest-{tag}.json"]
