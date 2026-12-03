@@ -14,7 +14,7 @@ import streamlit as st
 
 from dashboard import explorer_logic as logic
 from dashboard.common import (hbar, last_updated, limitations, lines, load, load_cube, require,
-                              show, small_group_note, table)
+                              show, small_group_note, table, top_n_slider)
 from database.queries import MIN_GROUP_SIZE, state_population
 
 st.set_page_config(page_title="Explorer – Debt collection complaints", page_icon="🔎",
@@ -215,8 +215,7 @@ else:
     if data.empty:
         st.info("No state with population data in this selection.")
     else:
-        top_n = right.slider("States shown", 1, len(data), min(15, len(data)),
-                             key="explorer_states_shown") if len(data) > 1 else 1
+        top_n = top_n_slider(right, "States shown", len(data), 15)
         tooltip = [alt.Tooltip("state", title="State"),
                    alt.Tooltip("complaints", title="Complaints", format=","),
                    alt.Tooltip("per_100k", title="Per 100,000", format=",.1f"),

@@ -9,7 +9,7 @@ import altair as alt
 import streamlit as st
 
 from dashboard.common import (dataframe, diverging, hbar, last_updated, limitations, load, page_header,
-                              require, show, small_group_note, table, window_text)
+                              require, show, small_group_note, table, top_n_slider, window_text)
 
 st.set_page_config(page_title="States – Debt collection complaints", page_icon="🗺️",
                    layout="wide")
@@ -41,7 +41,7 @@ measure = left.radio(
          "Territories and military codes appear in counts only.",
 )
 rows = per_capita if measure == "Per 100,000 residents" else known
-top_n = right.slider("States shown", 5, len(rows), min(20, len(rows)))
+top_n = top_n_slider(right, "States shown", len(rows), 20)
 
 if measure == "Per 100,000 residents":
     data = rows.nlargest(top_n, "per_100k")

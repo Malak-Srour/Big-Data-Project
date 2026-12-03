@@ -112,6 +112,14 @@ def load_cube() -> pd.DataFrame:
         _mongo_down(exc)
 
 
+def top_n_slider(where, label: str, total: int, default: int, minimum: int = 5) -> int:
+    """Slider "how many to show" from `minimum` to `total`. With `total` <= `minimum`
+    there is nothing to choose (a slider with min >= max raises), so all are shown."""
+    if total <= minimum:
+        return total
+    return where.slider(label, minimum, total, min(default, total))
+
+
 def require(df: pd.DataFrame, what: str) -> bool:
     """Show a friendly message (no crash) when an aggregate is missing; True if data."""
     if df.empty:

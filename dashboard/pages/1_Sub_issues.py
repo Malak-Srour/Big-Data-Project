@@ -11,7 +11,7 @@ import pandas as pd
 import streamlit as st
 
 from dashboard.common import (BLUE, hbar, last_updated, limitations, lines, load, page_header,
-                              require, show, small_group_note, table, window_text)
+                              require, show, small_group_note, table, top_n_slider, window_text)
 
 st.set_page_config(page_title="Sub-issues – Debt collection complaints", page_icon="🧾",
                    layout="wide")
@@ -56,7 +56,7 @@ if require(sub_issues, "sub-issue aggregates"):
     measure = left.radio(
         "Measure", ["Share of all complaints", "Share within its issue"], horizontal=True,
         help="Within its issue: denominator = complaints with that issue and a sub-issue.")
-    top_n = right.slider("Sub-issues shown", 5, len(sub_issues), min(10, len(sub_issues)))
+    top_n = top_n_slider(right, "Sub-issues shown", len(sub_issues), 10)
 
     # A few sub-issue names exist under two issues: add the issue so bars stay separate.
     repeated = sub_issues["sub_issue"].duplicated(keep=False)
