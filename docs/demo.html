@@ -359,6 +359,50 @@ h2{margin:0;font-size:clamp(26px,3.2vw,52px);line-height:1.05;letter-spacing:-.0
 .next{margin:0;font-size:clamp(20px,1.8vw,26px);padding:10px 12px;border-radius:10px;background:color-mix(in srgb,var(--cln) 16%,var(--card))}
 .closing{margin:0;text-align:center;font:850 clamp(24px,2.8vw,44px)/1.1 var(--sans);letter-spacing:-.01em}
 
+/* step 8: badges, raw companions, cube, CM tiles, two test suites, scope */
+.bdg{display:inline-block;font:800 11px/1.5 var(--mono);text-transform:uppercase;letter-spacing:.04em;padding:1px 7px;border-radius:5px;margin-left:8px;vertical-align:2px;white-space:nowrap}
+.bdg.req{background:color-mix(in srgb,var(--cln) 18%,var(--card));color:var(--cln-d)}
+.bdg.ext{background:color-mix(in srgb,var(--ans) 18%,var(--card));color:var(--ans-d)}
+.lrow.comp{background:color-mix(in srgb,var(--raw) 5%,var(--card))}
+.lrow.comp .lnote{margin-left:auto}
+.cube{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 16px;border-top:6px solid var(--cln)}
+.cubeline{margin:0 0 4px;font-size:16px}
+.cubeline b{font-size:22px;color:var(--cln-d)}
+.cube .gnote{margin:0;font-size:14px;color:var(--mut)}
+.cm1{margin-top:auto;padding-top:8px;border-top:1px dashed var(--line)}
+.cm1 .qh{margin-bottom:4px;font-size:16px}
+.ycols{display:flex;align-items:flex-end;gap:6px;height:96px}
+.ycol{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:100%;min-width:0}
+.ycol i{display:block;width:100%;background:var(--ans);border-radius:3px 3px 0 0;min-height:2px}
+.ycol.part i{background:repeating-linear-gradient(45deg,var(--ans) 0 3px,color-mix(in srgb,var(--ans) 25%,var(--card)) 3px 6px)}
+.ycol em{font:800 13px var(--mono);font-style:normal;color:var(--ans-d);white-space:nowrap}
+.ycol small{font-size:12px;color:var(--mut)}
+.cm1 .small{margin-top:2px;font-size:13px}
+.explorer{margin-top:auto;padding-top:8px;border-top:1px dashed var(--line)}
+.explorer .k{margin:0}
+.explorer .chips{margin:6px 0 0}
+.cmtiles{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:auto;padding-top:10px}
+.cmt{background:var(--bg);border-radius:10px;padding:8px 10px}
+.cmt .qh{font-size:15px;margin-bottom:2px}
+.cmbig{margin:0;font-size:16px;font-weight:700}
+.cmbig .mono{font-size:26px;font-weight:850;color:var(--ans-d)}
+.cmt .small{font-size:13px;margin-top:2px}
+.bign.two{display:grid;grid-template-columns:auto 1fr;gap:2px 14px;align-items:center}
+.bign.two b{font-size:clamp(44px,4.4vw,70px)}
+.bign.two span{font-size:18px}
+.s12grid .col12 li.sub{font-size:12px;padding:6px 2px 0}
+.req li.ok::before{content:"✓"}
+.req li.diff::before{content:"≈";color:var(--col)}
+.req li.todo::before{content:"○";color:var(--pkg)}
+.req li.diff{background:color-mix(in srgb,var(--col) 10%,var(--card))}
+.req li.todo{background:color-mix(in srgb,var(--pkg) 10%,var(--card));font-weight:700}
+.col12 li.sub{background:none;padding:4px 2px 0;font:800 12px var(--sans);letter-spacing:.07em;text-transform:uppercase;color:var(--mut)}
+.req li.sub::before{content:none}
+.s12grid .col12 li{font-size:clamp(15px,1.25vw,20px);padding:5px 9px}
+.s12grid .col12 ul{gap:5px}
+@media (max-width:480px){ .cmtiles{grid-template-columns:minmax(0,1fr)} .ycol em{font-size:10px} }
+.scope{margin:12px 0 0;font-size:clamp(15px,1.25vw,19px);padding:10px 12px;border-radius:10px;border:2px dashed var(--ans)}
+
 /* tooltip */
 .tip{position:fixed;z-index:50;max-width:340px;pointer-events:none;background:var(--ink);color:var(--card);font:600 14px/1.3 var(--sans);padding:8px 10px;border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,.25)}
 
@@ -525,12 +569,12 @@ h2{margin:0;font-size:clamp(26px,3.2vw,52px);line-height:1.05;letter-spacing:-.0
     </div>
   </div>
 </section>
-<section class="scene " id="s3" style="--ph:var(--col);--ph-d:var(--col-d)" data-steps="2" data-end="144" aria-labelledby="h3">
+<section class="scene " id="s3" style="--ph:var(--col);--ph-d:var(--col-d)" data-steps="2" data-end="141" aria-labelledby="h3">
   <header class="shead">
     <span class="num" aria-hidden="true">03</span>
     <span class="tag">Collect</span>
     <h2 id="h3">Collect: three routes in</h2>
-    <p class="cue"><span class="who who-malak">Malak</span><span class="budget" title="Planned: 1:28 to 2:24">56 s · ends 2:24</span></p>
+    <p class="cue"><span class="who who-malak">Malak</span><span class="budget" title="Planned: 1:28 to 2:21">53 s · ends 2:21</span></p>
   </header>
   <div class="stage">
     <div class="figbox wide"><svg class="fig" viewBox="0 0 1200 500" role="img" aria-label="Three routes, tried in order. Route 1, the CFPB API, answers HTTP 403: blocked, exit code 3, the client is not disguised. Route 2, the daily bulk file, is checked with a conditional GET: if the ETag is the same nothing is downloaded, otherwise about 373 MB are downloaded with retry and resume into the MinIO raw layer. Route 3, a local inbox file dropped by hand, is used only if route 2 is refused."><defs><marker id="ah-src" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--src)"/></marker><marker id="ah-col" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--col)"/></marker><marker id="ah-raw" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--raw)"/></marker><marker id="ah-cln" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--cln)"/></marker><marker id="ah-srv" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--srv)"/></marker><marker id="ah-ans" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--ans)"/></marker><marker id="ah-aut" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--aut)"/></marker><marker id="ah-pkg" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--pkg)"/></marker><marker id="ah-ink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--ink)"/></marker><marker id="ah-mut" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--mut)"/></marker></defs><g class="node" style="--c:var(--aut);--cd:var(--aut-d)">
@@ -563,19 +607,22 @@ h2{margin:0;font-size:clamp(26px,3.2vw,52px);line-height:1.05;letter-spacing:-.0
     <p class="hwm reveal" data-st="2"><span class="hk">High-water mark</span> <b class="mono">2026-11-28</b> = newest complaint date already stored <span class="dot">·</span> API window: mark − 3 days → tomorrow</p>
   </div>
 </section>
-<section class="scene " id="s4" style="--ph:var(--raw);--ph-d:var(--raw-d)" data-steps="1" data-end="189" aria-labelledby="h4">
+<section class="scene " id="s4" style="--ph:var(--raw);--ph-d:var(--raw-d)" data-steps="1" data-end="185" aria-labelledby="h4">
   <header class="shead">
     <span class="num" aria-hidden="true">04</span>
     <span class="tag">Store</span>
     <h2 id="h4">Store: the raw layer</h2>
-    <p class="cue"><span class="who who-zahraa">Zahraa</span><span class="budget" title="Planned: 2:24 to 3:09">45 s · ends 3:09</span></p>
+    <p class="cue"><span class="who who-zahraa">Zahraa</span><span class="budget" title="Planned: 2:21 to 3:05">44 s · ends 3:05</span></p>
   </header>
   <div class="stage">
-    <div class="s4grid"><div class="ledger" role="group" aria-label="MinIO bucket cfpb, raw layer and state">
+    <div class="s4grid"><div class="ledger" role="group" aria-label="MinIO bucket cfpb, raw layer and state: two ZIP snapshots, and next to the newest its extracted CSV (gzip) and manifest.json">
       <p class="lrow root"><span class="mono">cfpb/</span><span class="lnote">MinIO bucket · S3 protocol</span></p>
       <p class="lrow d1"><span class="mono">raw/historical/</span></p>
       <p class="lrow d2 obj"><span class="mono">ingest_date=<b>2026-11-22</b>/complaints.csv.zip</span><span class="sz">370.4 MB</span><span class="lnote">local inbox</span></p>
       <p class="lrow d2 obj"><span class="mono">ingest_date=<b>2026-11-28</b>/complaints.csv.zip</span><span class="sz">373.1 MB</span><span class="lnote">CFPB URL · ETag</span></p>
+      <p class="lrow d2 obj comp"><span class="mono">ingest_date=<b>2026-11-28</b>/complaints.csv.gz</span><span class="sz">373.1 MB</span><span class="lnote">extracted CSV, gzip</span></p>
+      <p class="lrow d2 obj comp"><span class="mono">ingest_date=<b>2026-11-28</b>/manifest.json</span><span class="bdg req">brief 8.1</span><span class="lnote">sizes · SHA-256 · rows</span></p>
+      <p class="lrow d2 meta"><span>manifest: <b class="mono">19,514,116</b> rows · <b class="mono">1,248,220</b> debt collection · CSV 5.9 GB as text</span></p>
       <p class="lrow d2 meta"><span>metadata on each file: <b>sha256</b> · source · run_id</span><span class="lnote">keep 2 newest</span></p>
       <p class="lrow d1"><span class="mono">raw/api/</span><span class="lnote">empty: the API refuses us</span></p>
       <div class="reveal" data-st="1">
@@ -598,18 +645,18 @@ h2{margin:0;font-size:clamp(26px,3.2vw,52px);line-height:1.05;letter-spacing:-.0
     </svg></div></div>
   </div>
 </section>
-<section class="scene " id="s5" style="--ph:var(--cln);--ph-d:var(--cln-d)" data-steps="2" data-end="249" aria-labelledby="h5">
+<section class="scene " id="s5" style="--ph:var(--cln);--ph-d:var(--cln-d)" data-steps="2" data-end="244" aria-labelledby="h5">
   <header class="shead">
     <span class="num" aria-hidden="true">05</span>
     <span class="tag">Clean</span>
     <h2 id="h5">Clean: Spark and the quality gate</h2>
-    <p class="cue"><span class="who who-malak">Malak</span><span class="budget" title="Planned: 3:09 to 4:09">60 s · ends 4:09</span></p>
+    <p class="cue"><span class="who who-malak">Malak</span><span class="budget" title="Planned: 3:05 to 4:04">59 s · ends 4:04</span></p>
   </header>
   <div class="stage">
-    <ol class="chain" aria-label="Spark steps"><li>keep debt collection</li><li>explicit schema</li><li>5 rules</li><li>one row per complaint ID</li><li>Parquet · year / month</li></ol>
+    <ol class="chain" aria-label="Spark steps"><li>keep debt collection</li><li>explicit schema</li><li>5 rules</li><li>one row per complaint ID</li><li>derive month + lag</li><li>Parquet · year / month</li></ol>
     <div class="s5grid">
       <div class="funnelbox">
-        <p class="cap">Run of 2026-11-28 · rows</p>
+        <p class="cap">Run of 2026-12-03 · CFPB file of 2026-11-28 · rows</p>
         <div class="frow f-in" data-tip="Raw debt collection rows: 1,248,220 rows">
           <span class="flab2">Raw debt collection rows</span>
           <span class="ftrack"><span class="fbar" style="width:100.000%"></span></span>
@@ -640,16 +687,21 @@ h2{margin:0;font-size:clamp(26px,3.2vw,52px);line-height:1.05;letter-spacing:-.0
           <p class="gscale"><span>0 %</span><span class="mono"><b>0.15 %</b> passed</span><span style="margin-left:auto">limit 5 %</span></p>
           <p class="gnote">Above 5 %: Spark stops, <b>exit 4</b>, yesterday's curated data stays.</p>
         </div>
+        <div class="cube reveal" data-st="2">
+          <p class="k">Monthly cube for the filters <span class="bdg req">brief 8.4</span></p>
+          <p class="cubeline"><b class="mono">206,708</b> rows · month × state × issue × type of debt × channel</p>
+          <p class="gnote">Adds up to <b class="mono">1,246,312</b> = curated rows ✓ · lag = days from received to sent to the company, <b>not</b> resolution time</p>
+        </div>
       </div>
     </div>
   </div>
 </section>
-<section class="scene " id="s6" style="--ph:var(--srv);--ph-d:var(--srv-d)" data-steps="2" data-end="303" aria-labelledby="h6">
+<section class="scene " id="s6" style="--ph:var(--srv);--ph-d:var(--srv-d)" data-steps="2" data-end="298" aria-labelledby="h6">
   <header class="shead">
     <span class="num" aria-hidden="true">06</span>
     <span class="tag">Serve</span>
     <h2 id="h6">Serve: MongoDB</h2>
-    <p class="cue"><span class="who who-zahraa">Zahraa</span><span class="budget" title="Planned: 4:09 to 5:03">54 s · ends 5:03</span></p>
+    <p class="cue"><span class="who who-zahraa">Zahraa</span><span class="budget" title="Planned: 4:04 to 4:58">54 s · ends 4:58</span></p>
   </header>
   <div class="stage">
     <div class="s6grid">
@@ -665,7 +717,7 @@ h2{margin:0;font-size:clamp(26px,3.2vw,52px);line-height:1.05;letter-spacing:-.0
 <span class="kk">}</span></pre><div class="upsert">
       <p class="uprow"><span class="uk">upsert</span> update if the ID exists, insert if not</p>
       <p class="uprow num2"><span><b class="mono" data-to="4940">4,940</b> inserted</span><span><b class="mono" data-to="1241372">1,241,372</b> updated</span></p>
-      <p class="uprow sync"><span class="uk">sync</span> removed from CFPB's file → deleted: <b class="mono big81" data-to="81">81</b></p>
+      <p class="uprow sync"><span class="uk">sync</span> removed from CFPB's file → deleted: <b class="mono big81" data-to="81">81</b><span class="bdg ext">extra</span></p>
       <p class="uprow"><span class="mutedt">safety limit: never more than 1 % in one load</span></p>
       <p class="uprow eq">complaints = <b class="mono">1,246,312</b> = curated rows</p>
     </div></div>
@@ -690,17 +742,17 @@ h2{margin:0;font-size:clamp(26px,3.2vw,52px);line-height:1.05;letter-spacing:-.0
       <span class="ab"><b>complaints</b><span class="mono">1,246,312 docs</span></span>
       <span class="aa">$match window<br>$group issue</span>
       <span class="ab small"><b>agg_issue</b><span class="mono">7 docs</span></span>
-      <span class="aa">10 small agg_* tables<br><span class="mono">1–565 docs</span></span>
-      <span class="ab dash"><b>dashboard</b><span>reads only these</span></span>
+      <span class="aa">16 small agg_* tables<br><span class="mono">1–565 docs</span></span>
+      <span class="ab dash"><b>dashboard</b><span>reads only these + Spark's cube</span></span>
     </div>
   </div>
 </section>
-<section class="scene " id="s7" style="--ph:var(--aut);--ph-d:var(--aut-d)" data-steps="1" data-end="352" aria-labelledby="h7">
+<section class="scene " id="s7" style="--ph:var(--aut);--ph-d:var(--aut-d)" data-steps="1" data-end="345" aria-labelledby="h7">
   <header class="shead">
     <span class="num" aria-hidden="true">07</span>
     <span class="tag">Automate</span>
     <h2 id="h7">Automate: the daily run</h2>
-    <p class="cue"><span class="who who-malak">Malak</span><span class="budget" title="Planned: 5:03 to 5:52">49 s · ends 5:52</span></p>
+    <p class="cue"><span class="who who-malak">Malak</span><span class="budget" title="Planned: 4:58 to 5:45">47 s · ends 5:45</span></p>
   </header>
   <div class="stage">
     <div class="runsw nojs-hide" role="group" aria-label="Choose a day">
@@ -733,12 +785,12 @@ h2{margin:0;font-size:clamp(26px,3.2vw,52px);line-height:1.05;letter-spacing:-.0
     </div>
   </div>
 </section>
-<section class="scene " id="s8" style="--ph:var(--pkg);--ph-d:var(--pkg-d)" data-steps="1" data-end="400" aria-labelledby="h8">
+<section class="scene " id="s8" style="--ph:var(--pkg);--ph-d:var(--pkg-d)" data-steps="1" data-end="392" aria-labelledby="h8">
   <header class="shead">
     <span class="num" aria-hidden="true">08</span>
     <span class="tag">Package</span>
     <h2 id="h8">Package: Docker Compose</h2>
-    <p class="cue"><span class="who who-zahraa">Zahraa</span><span class="budget" title="Planned: 5:52 to 6:40">48 s · ends 6:40</span></p>
+    <p class="cue"><span class="who who-zahraa">Zahraa</span><span class="budget" title="Planned: 5:45 to 6:32">47 s · ends 6:32</span></p>
   </header>
   <div class="stage">
     <div class="figbox wide"><svg class="fig" viewBox="0 0 1200 570" role="img" aria-label="Docker Compose: six services in one network. You reach the dashboard over HTTP port 8501 and the MinIO console on port 9001. The dashboard reads MongoDB on port 27017. Pipeline and scheduler share one image and talk to MinIO over the S3 API on port 9000 and to MongoDB on port 27017. minio-init creates the bucket and exits. Two built images: pipeline with Python 3.11, Java 17, PySpark and NumPy 1.26; dashboard with Streamlit, pyarrow and NumPy 2.1. Data lives in two volumes, minio-data and mongo-data."><defs><marker id="ah-src" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--src)"/></marker><marker id="ah-col" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--col)"/></marker><marker id="ah-raw" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--raw)"/></marker><marker id="ah-cln" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--cln)"/></marker><marker id="ah-srv" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--srv)"/></marker><marker id="ah-ans" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--ans)"/></marker><marker id="ah-aut" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--aut)"/></marker><marker id="ah-pkg" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--pkg)"/></marker><marker id="ah-ink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--ink)"/></marker><marker id="ah-mut" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:var(--mut)"/></marker></defs><rect x="170" y="36" width="1020" height="520" rx="26" class="pkgframe"/><text x="196" y="70" class="svlab pk">one Compose network · cfpb-platform</text><g class="node" style="--c:var(--ink);--cd:var(--ink)"><rect x="10" y="250" width="130" height="100" rx="14" class="nbox"/><text x="75" y="294" text-anchor="middle" class="t20b">You</text><text x="75" y="320" text-anchor="middle" class="t15 mutedt">browser</text></g><g class="reveal" data-st="1">
@@ -765,12 +817,12 @@ h2{margin:0;font-size:clamp(26px,3.2vw,52px);line-height:1.05;letter-spacing:-.0
     <p class="cmd"><span class="k">start everything</span><code>docker compose up -d --build</code><span class="mutedt">health checks decide the start order</span></p>
   </div>
 </section>
-<section class="scene " id="s9" style="--ph:var(--ans);--ph-d:var(--ans-d)" data-steps="1" data-end="456" aria-labelledby="h9">
+<section class="scene " id="s9" style="--ph:var(--ans);--ph-d:var(--ans-d)" data-steps="2" data-end="450" aria-labelledby="h9">
   <header class="shead">
     <span class="num" aria-hidden="true">09</span>
     <span class="tag">Answer</span>
     <h2 id="h9">Answers: sub-issues and states</h2>
-    <p class="cue"><span class="who who-malak">Malak</span><span class="budget" title="Planned: 6:40 to 7:36">56 s · ends 7:36</span></p>
+    <p class="cue"><span class="who who-malak">Malak</span><span class="budget" title="Planned: 6:32 to 7:30">58 s · ends 7:30</span></p>
   </header>
   <div class="stage">
     <div class="window" role="group" aria-label="All loaded complaints split by the analysis window">
@@ -790,22 +842,31 @@ h2{margin:0;font-size:clamp(26px,3.2vw,52px);line-height:1.05;letter-spacing:-.0
           <span class="blab">Threatened to contact someone or share information improperly</span><span class="btrack"><span class="bfill" style="width:2.60%"></span></span><b class="bval mono">1.3 %</b></div><div class="brow" data-tip="Electronic communications: 0.98 % of 1,063,945 complaints">
           <span class="blab">Electronic communications</span><span class="btrack"><span class="bfill" style="width:1.96%"></span></span><b class="bval mono">1.0 %</b></div>
         <p class="small">Top sub-issue: <b>“Debt is not yours” 26.2 %</b> of complaints with a sub-issue. Denominator: 1,063,945 complaints, 2017-05-01 to 2026-09-30.</p>
+        <div class="cm1 reveal" data-st="2">
+          <p class="qh"><b>CM1</b> Complaints per year <span class="bdg req">brief 9.1</span></p>
+          <div class="ycols" role="img" aria-label="Complaints per year in the window: 2017 (May to December) 31,428; 2018 51,073; 2019 46,329; 2020 53,853; 2021 70,287; 2022 59,426; 2023 68,103; 2024 155,845, plus 128.8 percent; 2025 283,180, plus 81.7 percent; 2026 (January to September) 244,421."><span class="ycol part" data-tip="2017: 31,428 complaints (partial year)"><em class="mono"></em><i style="height:11.1%"></i><small class="mono">17</small></span><span class="ycol" data-tip="2018: 51,073 complaints"><em class="mono"></em><i style="height:18.0%"></i><small class="mono">18</small></span><span class="ycol" data-tip="2019: 46,329 complaints, -9.3 % on 2018"><em class="mono"></em><i style="height:16.4%"></i><small class="mono">19</small></span><span class="ycol" data-tip="2020: 53,853 complaints, +16.2 % on 2019"><em class="mono"></em><i style="height:19.0%"></i><small class="mono">20</small></span><span class="ycol" data-tip="2021: 70,287 complaints, +30.5 % on 2020"><em class="mono"></em><i style="height:24.8%"></i><small class="mono">21</small></span><span class="ycol" data-tip="2022: 59,426 complaints, -15.4 % on 2021"><em class="mono"></em><i style="height:21.0%"></i><small class="mono">22</small></span><span class="ycol" data-tip="2023: 68,103 complaints, +14.6 % on 2022"><em class="mono"></em><i style="height:24.0%"></i><small class="mono">23</small></span><span class="ycol" data-tip="2024: 155,845 complaints, +128.8 % on 2023"><em class="mono">+129 %</em><i style="height:55.0%"></i><small class="mono">24</small></span><span class="ycol" data-tip="2025: 283,180 complaints, +81.7 % on 2024"><em class="mono">+82 %</em><i style="height:100.0%"></i><small class="mono">25</small></span><span class="ycol part" data-tip="2026: 244,421 complaints (partial year)"><em class="mono"></em><i style="height:86.3%"></i><small class="mono">26</small></span></div>
+          <p class="small">2017 and 2026 are partial years (hatched). More published complaints can reflect more use of the CFPB portal, not more problems.</p>
+        </div>
       </div>
       <div class="q4 reveal" data-st="1">
         <p class="qh"><b>Q4</b> Complaints per 100,000 residents</p>
         <div class="tmap" role="img" aria-label="Tile map of 50 states and DC, complaints per 100,000 residents. Highest Georgia 786, then Texas 582, South Carolina 555, Florida 548. Lowest Vermont 56."><span class="tile lo" style="grid-row:1;grid-column:1;--p:19%" data-tip="AK: 113.99 per 100,000 residents (836 complaints)">AK</span><span class="tile lo" style="grid-row:1;grid-column:11;--p:15%" data-tip="ME: 83.90 per 100,000 residents (1,143 complaints)">ME</span><span class="tile lo call" style="grid-row:2;grid-column:10;--p:12%" data-tip="VT: 56.45 per 100,000 residents (363 complaints)">VT<b>56</b></span><span class="tile lo" style="grid-row:2;grid-column:11;--p:18%" data-tip="NH: 104.83 per 100,000 residents (1,444 complaints)">NH</span><span class="tile lo" style="grid-row:3;grid-column:1;--p:24%" data-tip="WA: 160.01 per 100,000 residents (12,329 complaints)">WA</span><span class="tile lo" style="grid-row:3;grid-column:2;--p:19%" data-tip="ID: 114.08 per 100,000 residents (2,098 complaints)">ID</span><span class="tile lo" style="grid-row:3;grid-column:3;--p:17%" data-tip="MT: 94.35 per 100,000 residents (1,023 complaints)">MT</span><span class="tile lo" style="grid-row:3;grid-column:4;--p:23%" data-tip="ND: 151.20 per 100,000 residents (1,178 complaints)">ND</span><span class="tile lo" style="grid-row:3;grid-column:5;--p:21%" data-tip="MN: 128.47 per 100,000 residents (7,331 complaints)">MN</span><span class="tile lo" style="grid-row:3;grid-column:6;--p:42%" data-tip="IL: 304.31 per 100,000 residents (38,990 complaints)">IL</span><span class="tile lo" style="grid-row:3;grid-column:7;--p:22%" data-tip="WI: 135.99 per 100,000 residents (8,015 complaints)">WI</span><span class="tile lo" style="grid-row:3;grid-column:8;--p:35%" data-tip="MI: 243.86 per 100,000 residents (24,575 complaints)">MI</span><span class="tile lo" style="grid-row:3;grid-column:9;--p:34%" data-tip="NY: 238.32 per 100,000 residents (48,144 complaints)">NY</span><span class="tile lo" style="grid-row:3;grid-column:10;--p:31%" data-tip="RI: 216.33 per 100,000 residents (2,374 complaints)">RI</span><span class="tile lo" style="grid-row:3;grid-column:11;--p:27%" data-tip="MA: 178.31 per 100,000 residents (12,535 complaints)">MA</span><span class="tile lo" style="grid-row:4;grid-column:1;--p:20%" data-tip="OR: 125.06 per 100,000 residents (5,299 complaints)">OR</span><span class="tile lo" style="grid-row:4;grid-column:2;--p:61%" data-tip="NV: 458.93 per 100,000 residents (14,248 complaints)">NV</span><span class="tile lo" style="grid-row:4;grid-column:3;--p:20%" data-tip="WY: 121.18 per 100,000 residents (699 complaints)">WY</span><span class="tile lo" style="grid-row:4;grid-column:4;--p:15%" data-tip="SD: 83.35 per 100,000 residents (739 complaints)">SD</span><span class="tile lo" style="grid-row:4;grid-column:5;--p:17%" data-tip="IA: 100.77 per 100,000 residents (3,215 complaints)">IA</span><span class="tile lo" style="grid-row:4;grid-column:6;--p:29%" data-tip="IN: 195.43 per 100,000 residents (13,261 complaints)">IN</span><span class="tile lo" style="grid-row:4;grid-column:7;--p:33%" data-tip="OH: 229.43 per 100,000 residents (27,072 complaints)">OH</span><span class="tile lo" style="grid-row:4;grid-column:8;--p:40%" data-tip="PA: 288.85 per 100,000 residents (37,558 complaints)">PA</span><span class="tile lo" style="grid-row:4;grid-column:9;--p:41%" data-tip="NJ: 300.73 per 100,000 residents (27,935 complaints)">NJ</span><span class="tile lo" style="grid-row:4;grid-column:10;--p:30%" data-tip="CT: 206.27 per 100,000 residents (7,438 complaints)">CT</span><span class="tile lo" style="grid-row:5;grid-column:1;--p:35%" data-tip="CA: 247.47 per 100,000 residents (97,847 complaints)">CA</span><span class="tile lo" style="grid-row:5;grid-column:2;--p:21%" data-tip="UT: 134.95 per 100,000 residents (4,415 complaints)">UT</span><span class="tile lo" style="grid-row:5;grid-column:3;--p:25%" data-tip="CO: 162.34 per 100,000 residents (9,373 complaints)">CO</span><span class="tile lo" style="grid-row:5;grid-column:4;--p:20%" data-tip="NE: 124.14 per 100,000 residents (2,435 complaints)">NE</span><span class="tile lo" style="grid-row:5;grid-column:5;--p:35%" data-tip="MO: 243.27 per 100,000 residents (14,973 complaints)">MO</span><span class="tile lo" style="grid-row:5;grid-column:6;--p:22%" data-tip="KY: 137.93 per 100,000 residents (6,215 complaints)">KY</span><span class="tile lo" style="grid-row:5;grid-column:7;--p:21%" data-tip="WV: 128.89 per 100,000 residents (2,312 complaints)">WV</span><span class="tile lo" style="grid-row:5;grid-column:8;--p:40%" data-tip="VA: 289.61 per 100,000 residents (24,997 complaints)">VA</span><span class="tile lo" style="grid-row:5;grid-column:9;--p:50%" data-tip="MD: 370.93 per 100,000 residents (22,913 complaints)">MD</span><span class="tile lo" style="grid-row:5;grid-column:10;--p:63%" data-tip="DE: 481.54 per 100,000 residents (4,767 complaints)">DE</span><span class="tile lo" style="grid-row:6;grid-column:2;--p:46%" data-tip="AZ: 334.84 per 100,000 residents (23,946 complaints)">AZ</span><span class="tile lo" style="grid-row:6;grid-column:3;--p:22%" data-tip="NM: 137.05 per 100,000 residents (2,902 complaints)">NM</span><span class="tile lo" style="grid-row:6;grid-column:4;--p:21%" data-tip="KS: 132.24 per 100,000 residents (3,885 complaints)">KS</span><span class="tile lo" style="grid-row:6;grid-column:5;--p:38%" data-tip="AR: 273.25 per 100,000 residents (8,229 complaints)">AR</span><span class="tile lo" style="grid-row:6;grid-column:6;--p:41%" data-tip="TN: 293.71 per 100,000 residents (20,298 complaints)">TN</span><span class="tile lo" style="grid-row:6;grid-column:7;--p:49%" data-tip="NC: 360.50 per 100,000 residents (37,634 complaints)">NC</span><span class="tile hi" style="grid-row:6;grid-column:8;--p:72%" data-tip="SC: 555.01 per 100,000 residents (28,408 complaints)">SC</span><span class="tile lo" style="grid-row:6;grid-column:9;--p:56%" data-tip="DC: 417.67 per 100,000 residents (2,880 complaints)">DC</span><span class="tile lo" style="grid-row:7;grid-column:4;--p:30%" data-tip="OK: 205.24 per 100,000 residents (8,126 complaints)">OK</span><span class="tile lo" style="grid-row:7;grid-column:5;--p:64%" data-tip="LA: 487.21 per 100,000 residents (22,693 complaints)">LA</span><span class="tile lo" style="grid-row:7;grid-column:6;--p:59%" data-tip="MS: 444.81 per 100,000 residents (13,172 complaints)">MS</span><span class="tile lo" style="grid-row:7;grid-column:7;--p:57%" data-tip="AL: 427.72 per 100,000 residents (21,490 complaints)">AL</span><span class="tile hi call" style="grid-row:7;grid-column:8;--p:100%" data-tip="GA: 786.05 per 100,000 residents (84,201 complaints)">GA<b>786</b></span><span class="tile lo" style="grid-row:8;grid-column:1;--p:19%" data-tip="HI: 113.45 per 100,000 residents (1,651 complaints)">HI</span><span class="tile hi" style="grid-row:8;grid-column:4;--p:75%" data-tip="TX: 581.89 per 100,000 residents (169,594 complaints)">TX</span><span class="tile hi" style="grid-row:8;grid-column:9;--p:71%" data-tip="FL: 548.43 per 100,000 residents (118,122 complaints)">FL</span></div>
         <div class="scale"><span class="mono">56</span><span class="grad"></span><span class="mono">786</span></div>
         <p class="small">50 states + DC, Census 2020 population. Raw counts: Texas first (169,594).</p>
+        <div class="explorer reveal" data-st="2">
+          <p class="k">Explorer page: filter everything <span class="bdg req">brief 10</span></p>
+          <p class="chips"><span>date range</span><span>state</span><span>issue</span><span>type of debt</span><span>channel</span></p>
+        </div>
       </div>
     </div>
   </div>
 </section>
-<section class="scene " id="s10" style="--ph:var(--ans);--ph-d:var(--ans-d)" data-steps="2" data-end="513" aria-labelledby="h10">
+<section class="scene " id="s10" style="--ph:var(--ans);--ph-d:var(--ans-d)" data-steps="2" data-end="504" aria-labelledby="h10">
   <header class="shead">
     <span class="num" aria-hidden="true">10</span>
     <span class="tag">Answer</span>
     <h2 id="h10">Answers: company responses</h2>
-    <p class="cue"><span class="who who-zahraa">Zahraa</span><span class="budget" title="Planned: 7:36 to 8:33">57 s · ends 8:33</span></p>
+    <p class="cue"><span class="who who-zahraa">Zahraa</span><span class="budget" title="Planned: 7:30 to 8:24">54 s · ends 8:24</span></p>
   </header>
   <div class="stage">
     <div class="s10grid">
@@ -817,6 +878,18 @@ h2{margin:0;font-size:clamp(26px,3.2vw,52px);line-height:1.05;letter-spacing:-.0
           <span class="blab">Untimely response</span><span class="btrack"><span class="bfill" style="width:1.14%"></span></span><b class="bval mono">1.14 %</b></div><div class="brow" data-tip="Closed with monetary relief: 3,664 of 1,063,599 final responses = 0.34 %">
           <span class="blab">Closed with monetary relief</span><span class="btrack"><span class="bfill" style="width:0.34%"></span></span><b class="bval mono">0.34 %</b></div>
         <p class="small">Share of 1,063,599 final responses (343 “in progress” left out). Relief = 20.67 + 0.34 = <b>21.0 %</b>.</p>
+        <div class="cmtiles reveal" data-st="1">
+          <div class="cmt" data-tip="Web: 1,028,725 of 1,063,945 complaints = 96.69 %; 87.47 % in 2017, 99.26 % in 2026">
+            <p class="qh"><b>CM2</b> Channel <span class="bdg req">brief 9.1</span></p>
+            <p class="cmbig"><span class="mono">96.7 %</span> web</p>
+            <p class="small">87.5 % in 2017 → 99.3 % in 2026. Shows CFPB intake, not consumer preference.</p>
+          </div>
+          <div class="cmt" data-tip="Processing lag over 1,063,945 complaints: median 0 days (approximate), mean 1.95, 90th percentile 1 day, maximum 971; 88.52 % the same day, 93.84 % within 7 days">
+            <p class="qh"><b>CM3</b> Processing lag <span class="bdg req">brief 9.1</span></p>
+            <p class="cmbig"><span class="mono">0 days</span> median</p>
+            <p class="small">88.5 % sent to the company the same day; mean 1.95 days. Routing time, not resolution time.</p>
+          </div>
+        </div>
       </div>
       <div class="q7 reveal" data-st="1">
         <p class="qh"><b>Q7</b> Timely response, by month <span class="big2 mono">96.9 %</span></p>
@@ -848,18 +921,19 @@ h2{margin:0;font-size:clamp(26px,3.2vw,52px);line-height:1.05;letter-spacing:-.0
     </div>
   </div>
 </section>
-<section class="scene " id="s11" style="--ph:var(--ink);--ph-d:var(--ink-d)" data-steps="1" data-end="556" aria-labelledby="h11">
+<section class="scene " id="s11" style="--ph:var(--ink);--ph-d:var(--ink-d)" data-steps="1" data-end="550" aria-labelledby="h11">
   <header class="shead">
     <span class="num" aria-hidden="true">11</span>
     <span class="tag">Trust</span>
     <h2 id="h11">Trust: tests and real problems</h2>
-    <p class="cue"><span class="who who-malak">Malak</span><span class="budget" title="Planned: 8:33 to 9:16">43 s · ends 9:16</span></p>
+    <p class="cue"><span class="who who-malak">Malak</span><span class="budget" title="Planned: 8:24 to 9:10">46 s · ends 9:10</span></p>
   </header>
   <div class="stage">
     <div class="s11top">
-      <div class="bign"><b class="mono" data-to="119">119</b><span>automated test cases<br><small>106 test functions, some with parameters</small></span></div>
-      <div class="tgroups"><p class="cap">test functions by area</p><div class="tgbar"><span class="tgp" style="flex:46;--c:var(--col)" data-tip="ingestion: 46 test functions"><b class="mono">46</b>ingestion</span><span class="tgp" style="flex:33;--c:var(--srv)" data-tip="database: 33 test functions"><b class="mono">33</b>database</span><span class="tgp" style="flex:18;--c:var(--cln)" data-tip="processing: 18 test functions"><b class="mono">18</b>processing</span><span class="tgp" style="flex:7;--c:var(--pkg)" data-tip="smoke: 7 test functions"><b class="mono">7</b>smoke</span><span class="tgp" style="flex:2;--c:var(--aut)" data-tip="end-to-end: 2 test functions"><b class="mono">2</b>end-to-end</span></div>
-        <p class="chips"><span>fake MinIO + fake HTTP: a 403 in seconds</span><span>own test databases and bucket</span></p></div>
+      <div class="bign two"><b class="mono" data-to="180">180</b><span>pipeline tests<br><small>pass in the pipeline container (1 skipped)</small></span>
+        <b class="mono" data-to="51">51</b><span>dashboard tests<br><small>every page, also with MongoDB down</small></span></div>
+      <div class="tgroups"><p class="cap">174 test functions by area</p><div class="tgbar"><span class="tgp" style="flex:59;--c:var(--col)" data-tip="ingestion: 59 test functions"><b class="mono">59</b>ingestion</span><span class="tgp" style="flex:49;--c:var(--srv)" data-tip="database: 49 test functions"><b class="mono">49</b>database</span><span class="tgp" style="flex:31;--c:var(--ans)" data-tip="dashboard: 31 test functions"><b class="mono">31</b>dashboard</span><span class="tgp" style="flex:25;--c:var(--cln)" data-tip="processing: 25 test functions"><b class="mono">25</b>processing</span><span class="tgp" style="flex:7;--c:var(--pkg)" data-tip="smoke: 7 test functions"><b class="mono">7</b>smoke</span><span class="tgp" style="flex:3;--c:var(--aut)" data-tip="end-to-end: 3 test functions"><b class="mono">3</b>end-to-end</span></div>
+        <p class="chips"><span>fake MinIO + fake HTTP: a 403 in seconds</span><span>own test databases and bucket</span><span>a gate test on 10 % bad rows</span></p></div>
     </div>
     <div class="pgrid reveal" data-st="1"><div class="pcard" style="--c:var(--cln);--cd:var(--cln-d)"><p class="pn mono">01</p><p class="pt">CFPB dropped 3 columns</p><p class="pw">18 → 15 columns; Spark reads by position, so data would shift.</p><p class="pf"><span>fix</span>Spark checks the header names and fails loudly.</p></div><div class="pcard" style="--c:var(--aut);--cd:var(--aut-d)"><p class="pn mono">02</p><p class="pt">A failed night left the dashboard behind</p><p class="pw">Next day the file was “unchanged”, so the heavy steps were skipped.</p><p class="pf"><span>fix</span>A pending flag forces the catch-up run.</p></div><div class="pcard" style="--c:var(--pkg);--cd:var(--pkg-d)"><p class="pn mono">03</p><p class="pt">Our MinIO images disappeared</p><p class="pw">Community images stopped being published in late 2025.</p><p class="pf"><span>fix</span>Pinned, maintained build of the same open-source code.</p></div></div>
   </div>
@@ -868,13 +942,14 @@ h2{margin:0;font-size:clamp(26px,3.2vw,52px);line-height:1.05;letter-spacing:-.0
   <header class="shead">
     <span class="num" aria-hidden="true">12</span>
     <span class="tag">Close</span>
-    <h2 id="h12">Delivered, limits, next</h2>
-    <p class="cue"><span class="who who-zahraa">Zahraa</span><span class="budget" title="Planned: 9:16 to 10:00">44 s · ends 10:00</span></p>
+    <h2 id="h12">Required, done differently, extra</h2>
+    <p class="cue"><span class="who who-zahraa">Zahraa</span><span class="budget" title="Planned: 9:10 to 10:00">50 s · ends 10:00</span></p>
   </header>
   <div class="stage">
     <div class="s12grid">
-      <div class="col12 req"><p class="k">The brief asked</p><ul><li>Batch historical load</li><li>Scheduled incremental ingestion</li><li>Raw layer + run metadata</li><li>Spark + quality checks</li><li>MongoDB with indexes</li><li>Dashboard answers the questions</li><li>Docker Compose</li></ul></div>
-      <div class="col12 ext"><p class="k">We added</p><ul><li class="seen">Three-route fallback, conditional GET <span class="mono">· 03</span></li><li class="seen">Sync with a 1 % safety limit <span class="mono">· 06</span></li><li class="seen">Per-100,000 rates, Census 2020 <span class="mono">· 09</span></li><li class="new">Schema validator inside MongoDB</li><li class="new">Atomic swap: never half a table</li><li class="new">No % for groups under 100</li><li class="new">Study guide</li></ul></div>
+      <div class="col12 req"><p class="k">Required by the brief <span class="bdg req">required</span></p><ul><li class="ok">Seven layers, from collection to operations</li><li class="ok">Manifest, checksums, run logs</li><li class="ok">Quality rules, gate, quarantine</li><li class="ok">Indexes measured, 5+ aggregations</li><li class="ok">Common measures + our questions</li><li class="ok">Filters, KPIs, limits, empty states</li><li class="ok">Tests, incl. a failing gate test</li><li class="sub">done differently</li><li class="diff">API blocked (HTTP 403): updates from the official daily file</li><li class="diff">Other path names; gzip copy of the CSV</li><li class="sub">still to write</li><li class="todo">Technical report and reflections</li></ul></div>
+      <div class="col12 ext"><p class="k">Extra work <span class="bdg ext">extra</span></p><ul><li class="new">Three routes in, conditional GET</li><li class="new">Sync with a 1 % safety limit</li><li class="new">Atomic swap, schema validator</li><li class="new">Cube check, pending flag</li><li class="new">8 questions instead of 5</li><li class="new">Study guide, demo, test evidence</li></ul>
+        <p class="scope">Dashboard page <b>“Project scope: what was required, what we added”</b>: every requirement, where it is, its status.</p></div>
       <div class="col12 lim reveal" data-st="1">
         <p class="k">Two limits</p>
         <ol><li>Spark reprocesses the <b>whole file</b> every run, on one laptop</li><li>No lock: a manual run can <b>overlap</b> the nightly one</li></ol>
@@ -882,7 +957,6 @@ h2{margin:0;font-size:clamp(26px,3.2vw,52px);line-height:1.05;letter-spacing:-.0
         <p class="next">Process <b>only the new data</b> (incremental Spark)</p>
       </div>
     </div>
-    <p class="closing reveal" data-st="1">From a public file to honest answers, every day.</p>
   </div>
 </section>
 </main>
@@ -892,7 +966,7 @@ h2{margin:0;font-size:clamp(26px,3.2vw,52px);line-height:1.05;letter-spacing:-.0
   "use strict";
   var root = document.documentElement, body = document.body;
   root.classList.add("js");
-  var ENDS = [38, 88, 144, 189, 249, 303, 352, 400, 456, 513, 556, 600];
+  var ENDS = [38, 88, 141, 185, 244, 298, 345, 392, 450, 504, 550, 600];
   var scenes = [].slice.call(document.querySelectorAll(".scene"));
   var reduce = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
   if (reduce) root.classList.add("reduce");
