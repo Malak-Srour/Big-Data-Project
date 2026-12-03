@@ -5,8 +5,10 @@ never the 1.2M-row `complaints` collection, so every click stays fast.
 
 What is in here:
     load / require          read one collection; friendly message instead of a traceback
+    load_cube               the monthly cube (agg_cube_monthly) ready for the Explorer filters
     page_header, limitations, small_group_note, last_updated   captions every page needs
     hbar, lines, diverging  the three chart forms we use (magnitude, time, polarity)
+    change_bars             polarity over time (month-on-month / year-on-year change)
     show, dataframe         draw a chart / a table (with a fallback when pyarrow is broken)
     table, download         "show as table" + download-as-CSV under a chart
 """
@@ -18,6 +20,7 @@ import pandas as pd
 import streamlit as st
 from pymongo.errors import PyMongoError
 
+from dashboard.explorer_logic import DIMENSIONS, MEASURES, prepare
 from database import mongo_client
 from database.queries import LIMITATIONS_NOTE, MIN_GROUP_SIZE
 
@@ -69,15 +72,43 @@ def _fetch(collection: str, query: dict | None, sort: list | None) -> pd.DataFra
     return pd.DataFrame(list(cursor))
 
 
+def _mongo_down(exc: Exception) -> None:
+    """Friendly message instead of a traceback, then the page stops."""
+    st.error(f"🔴 {MONGO_DOWN_MESSAGE}")
+    with st.expander("Technical details"):
+        st.code(f"{type(exc).__name__}: {exc}")
+    st.stop()
+
+
 def load(collection: str, query: dict | None = None, sort: list | None = None) -> pd.DataFrame:
     """Read one aggregate collection. If MongoDB is down: friendly message, page stops."""
     try:
         return _fetch(collection, query, sort)
     except (PyMongoError, OSError, ValueError) as exc:  # down, unreachable, bad settings
-        st.error(f"🔴 {MONGO_DOWN_MESSAGE}")
-        with st.expander("Technical details"):
-            st.code(f"{type(exc).__name__}: {exc}")
-        st.stop()
+        _mongo_down(exc)
+
+
+# Only the fields the Explorer needs (not the window / built_at stamps of every row).
+CUBE_FIELDS = ["year_month", *DIMENSIONS, *MEASURES, "in_window"]
+
+
+@st.cache_data(ttl=3600, show_spinner="Loading the monthly cube from MongoDB (about 200,000 rows, first time only)...")
+def _fetch_cube() -> pd.DataFrame:
+    """agg_cube_monthly as a filter-ready frame (explorer_logic.prepare).
+
+    Cached for 1 hour (not 5 minutes like the small collections): reading ~200,000
+    documents takes several seconds, and the cube changes only once a day."""
+    projection = {"_id": 0, **{f: 1 for f in CUBE_FIELDS}}
+    cursor = _db()["agg_cube_monthly"].find({}, projection, batch_size=20_000)
+    return prepare(pd.DataFrame(list(cursor)))
+
+
+def load_cube() -> pd.DataFrame:
+    """The monthly cube (~200,000 rows), cached. If MongoDB is down: friendly message, stop."""
+    try:
+        return _fetch_cube()
+    except (PyMongoError, OSError, ValueError) as exc:
+        _mongo_down(exc)
 
 
 def require(df: pd.DataFrame, what: str) -> bool:
@@ -169,17 +200,20 @@ def hbar(df: pd.DataFrame, x: str, y: str, x_title: str, tooltip: list,
 
 def lines(df: pd.DataFrame, x: str, y: str, series: str | None, y_title: str,
           tooltip: list, fmt: str = ",.0f", domain: list | None = None,
-          zero: bool = True) -> alt.Chart:
+          zero: bool = True, x_title: str = "Month received", x_format: str = "%Y",
+          x_ticks: str = "year", colors: list | None = None) -> alt.Chart:
     """Line chart over time (x is a date column). `series` = None draws one blue line;
-    otherwise one line per value of `series`, coloured in SERIES order of `domain`."""
+    otherwise one line per value of `series`, coloured in SERIES order of `domain`.
+    For a short range use x_format="%b %Y", x_ticks="month". `colors` overrides the
+    SERIES colours (to keep a series' colour when another series is left out)."""
     if series is None:
         color = alt.value(BLUE)
     else:
         color = alt.Color(f"{series}:N", title=None,
-                          scale=alt.Scale(domain=domain, range=SERIES[:len(domain or [])]),
+                          scale=alt.Scale(domain=domain, range=colors or SERIES[:len(domain or [])]),
                           legend=alt.Legend(orient="bottom", columns=1, labelLimit=500))
     base = alt.Chart(df).encode(
-        x=alt.X(f"{x}:T", title="Month received", axis=alt.Axis(format="%Y", tickCount="year", grid=True)),
+        x=alt.X(f"{x}:T", title=x_title, axis=alt.Axis(format=x_format, tickCount=x_ticks, grid=True)),
         y=alt.Y(f"{y}:Q", title=y_title, axis=alt.Axis(format=fmt, grid=True),
                 scale=alt.Scale(zero=zero)),
         color=color,
@@ -220,6 +254,31 @@ def diverging(df: pd.DataFrame, x: str, y: str, x_title: str, tooltip: list,
     )
     # + room for the legend on top and the axis below, so few bars are not squeezed.
     return (bars + zero_rule()).properties(height=max(160, 34 * len(data) + 90))
+
+
+def change_bars(df: pd.DataFrame, x: str, y: str, y_title: str, tooltip: list,
+                labels: tuple[str, str] = ("Increase", "Decrease"), fmt: str = "+.0f",
+                x_title: str = "Month received") -> alt.LayerChart:
+    """Change over time: one vertical bar per period (x is a date column), red above /
+    blue below a grey zero line, with a legend. Rows where y is empty are left out."""
+    data = df.dropna(subset=[y]).copy()
+    data["direction"] = data[y].apply(lambda d: labels[0] if d >= 0 else labels[1])
+    bars = (
+        alt.Chart(data)
+        .mark_bar()
+        .encode(
+            x=alt.X(f"{x}:T", title=x_title,
+                    axis=alt.Axis(format="%Y", tickCount="year", grid=False)),
+            y=alt.Y(f"{y}:Q", title=y_title, axis=alt.Axis(format=fmt, grid=True)),
+            color=alt.Color("direction:N", title=None,
+                            scale=alt.Scale(domain=list(labels), range=[ABOVE, BELOW]),
+                            legend=alt.Legend(orient="top")),
+            tooltip=tooltip,
+        )
+    )
+    rule = alt.Chart(pd.DataFrame({"y": [0]})).mark_rule(color=NEUTRAL, strokeWidth=1.5).encode(
+        y="y:Q")
+    return (bars + rule).properties(height=380)
 
 
 def _inline_data(spec: dict) -> dict:
