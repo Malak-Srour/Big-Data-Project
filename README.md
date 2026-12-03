@@ -150,6 +150,7 @@ Inside the Docker network the services always use the default ports (e.g. `mongo
 | `make logs` | Follow the logs of all services (Ctrl+C to stop) | `docker compose logs -f --tail=100` |
 | `make ps` | Service status and health | `docker compose ps` |
 | `make test` | Full test suite in the pipeline container | `docker compose exec -T pipeline pytest -v tests` |
+| `make test-dashboard` | Dashboard tests in the dashboard container: Explorer logic + every page with data, with an empty database and with MongoDB down (`streamlit.testing`) | `docker compose exec -T dashboard pytest -v tests/test_dashboard_logic.py tests/test_dashboard_pages.py` |
 | `make test-unit` | All tests except `test_smoke.py` (see [tests/README.md](tests/README.md): several still need MongoDB/MinIO/Spark, so keep the stack up) | `docker compose exec -T pipeline pytest -v tests --ignore=tests/test_smoke.py` |
 | `make sample` | Rebuild `tests/sample/sample.csv` (5,000 rows). `ZIP=data/complaints.csv.zip` for a local copy | `docker compose exec -T pipeline python ingestion/make_sample.py [data/complaints.csv.zip]` |
 | `make ingest` | Historical load: full ZIP → `raw/historical/` (`ZIP=...` for a local file) | `docker compose exec -T pipeline python -m ingestion.historical_load [data/complaints.csv.zip]` |

@@ -141,6 +141,8 @@ services:
       # Live reload during development
       - ./dashboard:/app/dashboard
       - ./database:/app/database
+      # Dashboard tests (make test-dashboard): tests/test_dashboard_*.py run in this container
+      - ./tests:/app/tests
     depends_on:
       mongodb:
         condition: service_healthy

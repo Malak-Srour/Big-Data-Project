@@ -13,7 +13,7 @@ SINCE ?=
 FORCE ?=
 
 .DEFAULT_GOAL := help
-.PHONY: help env-check up down reset logs test test-unit sample shell ps \
+.PHONY: help env-check up down reset logs test test-unit test-dashboard sample shell ps \
         ingest snapshot collect process process-sample pipeline notebook
 
 help: ## Show this help
@@ -42,6 +42,9 @@ ps: ## Show service status and health
 
 test: ## Run the test suite inside the pipeline container
 	$(PIPELINE) pytest -v tests
+
+test-dashboard: ## Dashboard tests (Explorer logic + every page, Streamlit AppTest) in the dashboard container
+	$(COMPOSE) exec -T dashboard pytest -v tests/test_dashboard_logic.py tests/test_dashboard_pages.py
 
 test-unit: ## All tests except test_smoke.py (several still need MongoDB/MinIO/Spark: stack up)
 	$(PIPELINE) pytest -v tests --ignore=tests/test_smoke.py

@@ -1,16 +1,26 @@
 # tests/
 
-**Purpose:** automated tests, run inside the pipeline container.
+**Purpose:** automated tests. Two suites, each in the container that has its libraries:
 
 ```bash
+# 1. Pipeline suite (ingestion, Spark, MongoDB, Explorer logic) in the pipeline container
 make test                                                     # all tests
 docker compose exec -T pipeline pytest -v tests               # same, without make
 docker compose exec -T pipeline pytest -q tests/test_ingestion_scheduler.py   # one file
+
+# 2. Dashboard suite (Streamlit pages) in the dashboard container
+make test-dashboard
+docker compose exec -T dashboard pytest -v tests/test_dashboard_logic.py tests/test_dashboard_pages.py
 ```
+
+The pipeline image has no Streamlit, so `test_dashboard_pages.py` is skipped there; the
+dashboard image has no Spark or MinIO client, so only the two `test_dashboard_*.py` files are
+run there (`./tests` is mounted into the dashboard container for this). Defects found by the
+tests, the quality-gate test output and the mobile-width check: `docs/test_evidence.md`.
 
 The tests never touch the real data: MongoDB tests use their own databases (`cfpb_test`,
 `cfpb_test_sub_issues`, `cfpb_test_states`, `cfpb_test_responses`, `cfpb_test_volume`,
-dropped at the end) and the end-to-end test uses its own bucket `cfpb-e2e-test`.
+`cfpb_test_dashboard`, dropped at the end) and the end-to-end test uses its own bucket `cfpb-e2e-test`.
 `conftest.py` points the `cube` aggregate builder at a prefix that never exists, so no test
 loads the real monthly cube.
 
@@ -29,6 +39,8 @@ loads the real monthly cube.
 | `test_database_states.py` | 6 | MongoDB | Analysis window (R2/R3), population file, Q4–Q5 queries and state aggregates |
 | `test_database_responses.py` | 5 | MongoDB | Q6–Q8 queries and response aggregates |
 | `test_database_volume_channel_lag.py` | 15 | MongoDB (+ Spark for the last test) | Common measures M11–M15: monthly / yearly volume with MoM and YoY change and partial years, channel shares with nulls apart, processing lag (also for documents without the derived fields), R5; aggregates; `cube` builder (index, `in_window`, swap, skipped without cube or MinIO, failed read keeps the old collection, Spark Parquet reader) |
+| `test_dashboard_logic.py` | 22 | nothing (pandas) | Explorer filters and measures on a hand-made cube: empty selection = all, reversed / unknown month → message, category without rows → zeros and empty charts, "(not recorded)" selects the null group, KPIs by hand, relief rate identical to `summarize_responses`, R5, gaps filled by month, nulls reported apart, per 100,000, notes for months outside the window |
+| `test_dashboard_pages.py` | 29 | MongoDB, Streamlit (dashboard container) | Every page (Home, Explorer, the five analysis pages) run with `streamlit.testing` on a synthetic data set, on an empty database and with MongoDB unreachable: no exception, friendly message; Explorer defaults equal the aggregates; empty selection, reversed range, category with no rows, "(not recorded)", months after the window, reset button |
 | `conftest.py` | – | – | Makes the repo root importable; one shared local SparkSession |
 | `fakes.py` | – | – | `FakeMinio`: in-memory stand-in for the MinIO client (objects, metadata, size, last modified) |
 | `sample/sample.csv` | – | – | 5,000-row development sample (`Debt collection` only). Real CFPB rows (newest 5,000, bulk file of 2026-11-21) – see `docs/data_dictionary.md` |
