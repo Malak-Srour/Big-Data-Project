@@ -20,6 +20,11 @@ layer without downloading again:
 
 If a different file was already uploaded on the same UTC day, the new one is stored
 next to it as complaints-<first 8 hex of its SHA-256>.csv.zip (nothing is overwritten).
+
+Next to each ZIP, in the same folder (companion_names):
+    complaints.csv.gz   the extracted CSV, gzip-compressed (gunzip = the extracted file)
+    manifest.json       source, route, download time, ZIP and CSV sizes + SHA-256,
+                        row counts, newest date received, HTTP validators, run id
 "Newest snapshot" always means: newest ingest_date folder, then newest upload time
 (the object's last-modified time) inside that folder - see snapshots_newest_first().
 
@@ -39,11 +44,15 @@ Steps:
        (result "unchanged": the high-water mark was set when it was first loaded).
     4. Upload unchanged, with metadata (sha256, source, run_id and the HTTP validators
        used by step 1 of the next run).
-    5. Retention: keep only the newest RAW_SNAPSHOT_KEEP snapshots (default 2) and
-       delete older ones (each snapshot is large, disk space is limited).
-    6. Scan the CSV once (streaming, standard csv module) to count rows and find the
-       latest "Date received" for Product == "Debt collection" -> high-water mark.
-    7. Write a run log to state/run_logs/historical_load/<run_id>.json.
+    5. Stream the CSV out of the ZIP ONCE (standard csv module): count the rows, find
+       the latest "Date received" for Product == "Debt collection" (high-water mark),
+       hash the CSV and write it gzip-compressed to a temp file -> upload it as
+       complaints.csv.gz, delete the temp file, write manifest.json.
+    6. Retention: keep only the newest RAW_SNAPSHOT_KEEP snapshots (default 2) and
+       delete older ones with their companions (each snapshot is large, disk space is limited).
+    7. Advance the high-water mark; write a run log to
+       state/run_logs/historical_load/<run_id>.json (HTTP statuses and retries, result,
+       objects, record count, checksums, the high-water mark for the next run).
 
 Filtering, cleaning and typing are NOT done here: the raw layer keeps the source
 exactly as published. That's the Spark job's work.
@@ -61,6 +70,8 @@ Usage (inside the pipeline container):
     python -m ingestion.historical_load                      # CFPB_ZIP_URL, else the local inbox
     python -m ingestion.historical_load --no-inbox           # URL only
     python -m ingestion.historical_load data/complaints.csv.zip --skip-scan
+    python -m ingestion.historical_load --backfill-manifest  # add .csv.gz + manifest.json to the
+                                                             # newest snapshot already in MinIO
 """
 
 from __future__ import annotations

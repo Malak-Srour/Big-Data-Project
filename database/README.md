@@ -8,7 +8,7 @@ small pre-aggregated collections the dashboard reads.
 | `mongo_client.py` | ✅ working | Builds the connection from env vars; `get_client()`, `get_database()`, `ping()`, `server_info()` |
 | `load_mongo.py` | ✅ working | Reads the curated Parquet from MinIO (or the dev sample, cleaned with the Spark job's rules), upserts into `complaints` (`_id` = `complaint_id`), deletes the complaints no longer in the curated layer (sync, with a safety limit), creates the indexes and the `$jsonSchema` validator, records each load in `load_runs` |
 | `queries.py` | ✅ working | Analysis window (R2/R3) and one function per question Q1–Q8 (+ `overview`), shared by the notebook and the aggregates |
-| `aggregates.py` | ✅ working | Rebuilds the dashboard collections: 10 `agg_*` collections, `quality_reports` (copied from MinIO `quality/`) and `raw_manifest` (list of the files under MinIO `raw/`) |
+| `aggregates.py` | ✅ working | Rebuilds the dashboard collections: 10 `agg_*` collections, `quality_reports` (copied from MinIO `quality/`) and `raw_manifest` (list of the files under MinIO `raw/`; a snapshot's row carries the values of its `manifest.json`, its `.csv.gz` and `manifest.json` have the kinds `historical_extracted` / `historical_manifest`) |
 | `index_evidence.py` | ✅ working | Explains 3 typical queries with the planner's index and with a forced collection scan; prints the table of `docs/performance.md` ("Index evidence") |
 | `reference/state_population.json` | ✅ data | US Census 2020 resident population, 50 states + DC (for complaints per 100,000 residents, M6) |
 

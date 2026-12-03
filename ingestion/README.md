@@ -58,6 +58,28 @@ How each part behaves:
 * Snapshots are named by UTC day: `raw/historical/ingest_date=YYYY-MM-DD/complaints.csv.zip`.
   If a **different** file was already uploaded that day, the new one is stored next to it as
   `complaints-<first 8 hex of its SHA-256>.csv.zip`, so nothing is overwritten.
+* **Extracted copy and manifest:** next to each new ZIP the snapshot step stores
+  `complaints.csv.gz` (the CSV extracted from the ZIP, gzip-compressed; gunzip gives the
+  extracted file byte for byte) and `manifest.json` (source URL, route used, download time,
+  ZIP size + SHA-256, CSV size + SHA-256 of the uncompressed bytes, total / Debt collection /
+  malformed rows, newest date received, HTTP validators, run id). The CSV is streamed out of
+  the ZIP **once**: the same pass counts the rows (high-water mark), hashes the CSV and writes
+  the gzip temp file, which is uploaded and deleted. The plain CSV (several GB) is never
+  written. A second file of the same day gets `complaints-<sha8>.csv.gz` and
+  `manifest-<sha8>.json`. Retention deletes an old snapshot together with both companions.
+  For a snapshot stored before this existed: `python -m ingestion.historical_load
+  --backfill-manifest` (copies the newest ZIP from MinIO to a temp folder, checks its SHA-256,
+  creates both objects, cleans up; does nothing when they already exist).
+* **Run logs** (`state/run_logs/<step>/<run_id>.json`, brief section 5.2): run id, start and end
+  time, status and error for every run. `details` adds, for both collectors: source URL or
+  endpoint, non-secret request parameters (`request` / `request_params`), the requested window
+  (`requested_window`; the bulk file is always the whole database), pagination state (API:
+  `pagination` = day and `frm` in progress, last completed day), HTTP statuses and retry
+  counts (`http`), the final `result` (`uploaded` / `collected` / `unchanged` / `blocked` /
+  `failed`), the raw object paths (`object`, `csv_gz_object`, `manifest_object`, API
+  `page_objects`), record counts (`records`) and checksums (`sha256`, `csv_sha256`, SHA-256
+  per API page), and `high_water_mark_for_next_run`. Blocked and failed runs keep what was
+  known when they stopped.
 * **Catching up after a failed day:** when `collect` or `snapshot` brings new data, the
   scheduler writes `state/pipeline_pending.json` ("raw layer ahead of the serving layer").
   It is deleted only when process, load and aggregate all succeeded in one run. While it
