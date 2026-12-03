@@ -9,6 +9,7 @@
 | `metrics.md` | Metric definitions (numerator, denominator, filters) and common rules R1–R6 |
 | `data_dictionary.md` | CFPB fields, types, curated / MongoDB names, retired columns, lineage fields |
 | `performance.md` | Measured timings of each step (first load and incremental run, laptop, local mode) and the index evidence (index vs. forced collection scan) |
+| `test_evidence.md` | Test levels and where each requirement of brief section 14 is covered, the quality-gate test (passing, and failing when the gate is loosened), defects found and corrected, the 400 px / 1440 px dashboard check, final test results |
 | `demo_script.md` | 10-minute live demo, step by step, with a plan B |
 | `demo.html` | Slides for the class presentation: animated architecture, Docker and daily-run diagrams, the numbers through the layers and the 8 answers (one self-contained page, works offline; arrow keys to step) |
 | `project_guide.html` | Study guide for presenting and defending the project (one self-contained page: open it in a browser, works offline) |
