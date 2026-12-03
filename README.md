@@ -7,13 +7,18 @@ limited to complaints where `Product = "Debt collection"`.
 
 The platform downloads the complaints, keeps an untouched copy in object storage (MinIO),
 cleans and checks them with PySpark, loads them into MongoDB, and shows the answers to
-8 analytical questions in a Streamlit dashboard and an analysis notebook. Everything runs
-on one laptop with Docker Compose. A scheduler service repeats the pipeline once a day.
+8 analytical questions and the course's common measures (volume by month and year,
+submission channel, processing lag) in a Streamlit dashboard and an analysis notebook.
+Everything runs on one laptop with Docker Compose. A scheduler service repeats the pipeline
+once a day.
 
 > **Status:** all steps work on the real data. First load (2026-11-22): 1,243,359 Debt
 > collection rows → 1,241,453 curated → 1,241,453 in MongoDB. Incremental daily run
 > (2026-11-28, new CFPB file): 1,248,220 rows → 1,908 quarantined (0.15%) → 1,246,312
 > curated → 1,246,312 in MongoDB (in sync: 81 complaints that CFPB removed were deleted).
+> Full forced run with the new fields (2026-12-03, same CFPB file): extracted copy +
+> `manifest.json` added to the snapshot, 1,248,220 rows → 1,908 quarantined → 1,246,312
+> curated = 1,246,312 in MongoDB = the sum of the Spark monthly cube (206,708 rows).
 > Measured timings: [docs/performance.md](docs/performance.md).
 
 ## Scope (Option 4)
@@ -50,14 +55,14 @@ flowchart LR
         LOAD[load_mongo.py]
         AGG[aggregates.py]
     end
-    COL -->|raw/api/| MINIO[(MinIO bucket cfpb<br/>raw/ curated/ quarantine/<br/>quality/ state/)]
-    HL -->|raw/historical/| MINIO
+    COL -->|raw/api/| MINIO[(MinIO bucket cfpb<br/>raw/ curated/ aggregates/<br/>quarantine/ quality/ state/)]
+    HL -->|raw/historical/<br/>ZIP + csv.gz + manifest| MINIO
     MINIO -->|raw/| SPK
-    SPK -->|curated/ quarantine/ quality/| MINIO
+    SPK -->|curated/ aggregates/monthly_cube/<br/>quarantine/ quality/| MINIO
     MINIO -->|curated/| LOAD
     LOAD -->|complaints, load_runs| MONGO[(MongoDB 7<br/>database cfpb)]
     MONGO --> AGG
-    MINIO -->|quality/, raw/ list| AGG
+    MINIO -->|quality/, raw/ list,<br/>monthly cube| AGG
     AGG -->|agg_*, quality_reports,<br/>raw_manifest| MONGO
     MONGO --> DASH[Streamlit dashboard :8501]
     MONGO --> NB[analysis.ipynb]
@@ -162,12 +167,46 @@ Inside the Docker network the services always use the default ports (e.g. `mongo
 | `make notebook` | Run the analysis notebook top to bottom and save its outputs (~3 min) | `docker compose exec -T pipeline jupyter execute analytics/analysis.ipynb --inplace --timeout=1800` |
 | `make shell` | Bash shell in the pipeline container | `docker compose exec pipeline bash` |
 
-Two steps have no make target:
+Three steps have no make target:
 
 | Step | Command |
 |---|---|
 | Load curated → MongoDB | `docker compose exec -T pipeline python -m database.load_mongo` (`--source sample` for the dev sample) |
 | Build dashboard collections | `docker compose exec -T pipeline python -m database.aggregates` |
+| Add the extracted copy (`complaints.csv.gz`) and `manifest.json` to the newest snapshot already in MinIO (for a snapshot stored before these files existed; no new download, ~12 min) | `docker compose exec -T pipeline python -m ingestion.historical_load --backfill-manifest` |
+
+## Runbook
+
+The everyday operations in one place. Commands with `make` have a `docker compose`
+equivalent in the table above.
+
+| Task | How |
+|---|---|
+| **Start** | `docker compose up -d` (images already built) or `make up` (builds first). Check with `docker compose ps`: all services "healthy", `minio-init` exited with 0. |
+| **Stop** | `docker compose stop` (keeps the containers) or `make down` (removes them). The data stays in the volumes `minio-data` and `mongo-data`. |
+| **Reset** | `make reset` deletes both volumes: **all raw, curated and MongoDB data is lost**. Then start again with the quick start above. |
+| **Test** | Two suites, each in its own container: `make test` (pipeline container: ingestion, Spark, MongoDB, end-to-end, Explorer logic; **180 passed, 1 skipped** on 2026-12-03, about 5 min; the skipped test is the page test that needs Streamlit) and `make test-dashboard` (dashboard container: Explorer logic + every page with data, empty database and MongoDB down; **51 passed**). Stack up for both. Details: [tests/README.md](tests/README.md), [docs/test_evidence.md](docs/test_evidence.md). |
+| **Schedule** | The `scheduler` service runs `PIPELINE_STEPS` (default `collect,process,load,aggregate`) once a day at `PIPELINE_RUN_AT` (UTC, default 02:00). See it with `docker compose logs -f scheduler`. To run the same batch now: `make pipeline` (do not start it while the scheduler is running: there is no lock). |
+| **Check a run** | Every step writes a run log to MinIO `state/run_logs/<step>/<run_id>.json` (status, times, HTTP statuses, retries, objects, row counts, next high-water mark); loads are in MongoDB `load_runs`; the dashboard "Data quality" page shows the latest quality report, the load history and the raw files with their manifest values. |
+| **Recover after a failed run** | Fix the cause (see Troubleshooting), then `make pipeline`. If new raw data arrived but a heavy step failed, `state/pipeline_pending.json` makes the next run process it even when the file is unchanged. The last good curated layer and MongoDB data stay in place: the quality gate never overwrites `curated/`, and the `agg_*` collections are swapped in only when complete. `make pipeline FORCE=1` re-runs process, load and aggregate on the current raw layer. |
+| **Raw manifest for an old snapshot** | `docker compose exec -T pipeline python -m ingestion.historical_load --backfill-manifest` adds `complaints.csv.gz` and `manifest.json` to the newest snapshot if they are missing (used once on 2026-12-03 for the 2026-11-28 file). |
+| **Rebuild only the dashboard collections** | `docker compose exec -T pipeline python -m database.aggregates` (about 1–3 min). |
+| **Re-run the analysis** | `make notebook` (about 3–4 min), then commit `analytics/analysis.ipynb` with its outputs. |
+
+## Dashboard pages
+
+| Page | What it shows | Reads |
+|---|---|---|
+| Home | Scope, data last updated, headline numbers, one finding per section, limitations | `agg_overview`, `agg_issue`, `agg_sub_issue`, `agg_state`, `agg_response`, `agg_timely`, `agg_yearly`, `agg_channel`, `agg_lag`, `quality_reports`, `load_runs` |
+| Explorer | **Filters**: month range (default = analysis window) + state, issue, type of debt, submission channel. Tiles, trend by month, issue mix, states, channel mix, response categories, all recomputed for the filter | `agg_cube_monthly` (Spark's monthly cube) |
+| Sub-issues (Q1–Q3) | Issue and sub-issue shares, monthly trend of the top 5, issue mix by type of debt | `agg_issue`, `agg_sub_issue`, `agg_sub_issue_monthly`, `agg_issue_by_sub_product` |
+| States (Q4–Q5) | Complaints per state and per 100,000 residents, issue mix vs national | `agg_state`, `agg_state_issue_mix` |
+| Responses (Q6–Q8) | How complaints are closed, relief rate, timely rate, relief by issue | `agg_response`, `agg_timely`, `agg_response_by_issue` |
+| Data quality | Rows through the layers, quality gate, quarantine reasons, empty values, load history, raw files + manifest | `quality_reports`, `load_runs`, `raw_manifest` |
+| Volume, channel & lag (CM1–CM3) | Complaints per month and year with the change, submission channel and its change by year, processing lag | `agg_monthly`, `agg_yearly`, `agg_channel`, `agg_channel_yearly`, `agg_lag`, `agg_lag_monthly` |
+
+Every page handles an empty database and a stopped MongoDB with a message instead of an
+error, and never shows single complaint records.
 
 ## Where each question is answered
 
@@ -184,10 +223,15 @@ Questions are defined in [docs/questions.md](docs/questions.md). Query functions
 | Q6 how complaints are closed | `response_categories`, `responses_by_state` | `agg_response` | Responses (Q6–Q8) | 4 · Q6 |
 | Q7 timely response rate | `timely_rate` (`by=None` / `"state"` / `"month"`) | `agg_timely` | Responses (Q6–Q8) | 4 · Q7 |
 | Q8 responses by issue | `response_by_issue` | `agg_response_by_issue` | Responses (Q6–Q8) | 4 · Q8 |
+| CM1 complaints per month / year, month-on-month and year-on-year change | `monthly_volume`, `yearly_volume` | `agg_monthly`, `agg_yearly` | Volume, channel & lag | 5 · CM1 |
+| CM2 submission channel, overall and by year | `complaints_by_channel`, `channel_trend` | `agg_channel`, `agg_channel_yearly` | Volume, channel & lag | 5 · CM2 |
+| CM3 processing lag (received → sent to the company) | `processing_lag`, `processing_lag_trend` | `agg_lag`, `agg_lag_monthly` | Volume, channel & lag | 5 · CM3 |
+| Filters: date range + state, issue, type of debt, channel | – (Spark builds the cube) | `agg_cube_monthly` | Explorer | 5 · cross-check |
 
 Headline numbers: `overview` → `agg_overview` → dashboard Home and notebook section 1.
 Data quality: `quality_reports`, `load_runs`, `raw_manifest` → dashboard "Data quality" page
-and notebook section 5.
+and notebook section 6. Both cross-checks (sections 5 and 6) compare the notebook's numbers
+with the `agg_*` collections the dashboard reads.
 
 ## Troubleshooting
 
@@ -203,6 +247,7 @@ and notebook section 5.
 | **`make pipeline` says "skipped: no new data"** | Nothing new arrived since the last snapshot, and no earlier run left new data unprocessed (`state/pipeline_pending.json`). `make pipeline FORCE=1` runs the heavy steps anyway. |
 | **Spark job: "QUALITY GATE FAILED"** (exit code 4, scheduler: `quality_gate_failed`) | More than 5% of rows were quarantined. The curated layer was **not** overwritten. Read the report in MinIO `quality/run_id=<id>.json` or on the dashboard "Data quality" page. |
 | **Disk full during Spark or a build** | Free space (at least 15 GB), restart Docker Desktop, optionally `docker builder prune`. Old raw snapshots are deleted automatically (`RAW_SNAPSHOT_KEEP`, default 2), and so are old unzipped copies in `/tmp/cfpb_stage` (`SPARK_STAGE_DIR`) at the next Spark run. |
+| **`make test-dashboard`: `pytest: not found`** | The dashboard image was built before `pytest` was added to `requirements-dashboard.txt`. Rebuild it (`docker compose build dashboard`, then `docker compose up -d dashboard`), or, if the network is too slow for a rebuild, install it in the running container: `docker compose exec dashboard pip install pytest==9.1.1` (lost when the container is recreated). |
 | **A change to `dashboard/common.py` does not show** | Pages reload live, the shared module does not: `docker compose restart dashboard`. |
 
 ## Development sample
@@ -223,13 +268,13 @@ a browser) or `make sample` (streams from CFPB). Offline fallback:
 | Path | Content |
 |---|---|
 | [`ingestion/`](ingestion/) | Historical load / daily snapshot, API collector, scheduler, MinIO and run-log helpers, sample builders |
-| [`processing/`](processing/) | Spark schema, transformations, validation rules, quality report, the Spark job |
-| [`database/`](database/) | MongoDB client, loader + indexes + validator, query functions (Q1–Q8), aggregate builders, population reference file |
-| [`dashboard/`](dashboard/) | Streamlit app (home + 4 pages), shared helpers, Dockerfile |
+| [`processing/`](processing/) | Spark schema, transformations (incl. derived `year_month`, `processing_lag_days` and the monthly cube), validation rules, quality report, the Spark job |
+| [`database/`](database/) | MongoDB client, loader + indexes + validator, query functions (Q1–Q8, CM1–CM3), aggregate builders, population reference file, index evidence script |
+| [`dashboard/`](dashboard/) | Streamlit app (home + 6 pages: Explorer, Sub-issues, States, Responses, Data quality, Volume, channel & lag), shared helpers, the Explorer's filter logic, Dockerfile |
 | [`analytics/`](analytics/) | Analysis notebook (committed with its outputs) |
-| [`tests/`](tests/) | Unit, integration and smoke tests, fakes, the dev sample |
+| [`tests/`](tests/) | Two test suites (pipeline container, dashboard container): unit, integration, end-to-end, smoke and dashboard page tests, fakes, the dev sample |
 | [`config/`](config/) | `.env.example`, MinIO init script |
-| [`docs/`](docs/) | Architecture, questions, metrics, data dictionary, performance, demo script, work plans and contribution logs |
+| [`docs/`](docs/) | Architecture, questions, metrics, data dictionary, performance, test evidence, demo script, slides, study guide, work plans and contribution logs |
 | `data/` | Local files, git-ignored (local inbox ZIP, logs) |
 | `docker-compose.yml` | The 6 services and 2 volumes (`minio-data`, `mongo-data`) |
 | `Dockerfile` | Pipeline image (also used by `scheduler`) |
@@ -246,8 +291,8 @@ a browser) or `make sample` (streams from CFPB). Offline fallback:
   removes a few from its newer files), but only after a complete curated load and only up
   to `LOAD_MAX_DELETE_SHARE` (default 1%) of the collection. A larger delete is refused
   (nothing deleted, load fails) and needs a person to check the curated layer first.
-- `curated/` is overwritten in place (not an atomic swap): a Spark crash during the final
-  write can leave it incomplete until the next good run.
+- `curated/` and `aggregates/monthly_cube/` are overwritten in place (not an atomic swap):
+  a Spark crash during the final write can leave them incomplete until the next good run.
 - No lock between the `scheduler` container and a manual `make pipeline`: do not start one
   while the other is running.
 - The latest two months are left out of every analysis because they are incomplete
