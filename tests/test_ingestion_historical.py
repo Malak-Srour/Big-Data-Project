@@ -328,3 +328,147 @@ def test_second_file_on_the_same_day_gets_its_own_name(client, sample_zip, monke
     tag = second["sha256"][:8]   # the second file's companions carry its own name tag and stay
     assert sorted(minio_client.list_objects(client, prefix=folder)) == [
         f"{folder}complaints-{tag}.csv.gz", f"{folder}complaints-{tag}.csv.zip", f"{folder}manifest-{tag}.json"]
+
+
+# --------------------------------------------------------------------------- extracted copy + manifest
+def zip_csv_bytes(zip_path: Path) -> bytes:
+    with zipfile.ZipFile(zip_path) as zf:
+        return zf.read("complaints.csv")
+
+
+def test_new_snapshot_gets_extracted_copy_and_manifest(client, sample_zip):
+    import gzip
+    import hashlib
+
+    details = historical_load.run(str(sample_zip), client=client)
+    folder = details["object"].rsplit("/", 1)[0] + "/"
+    assert details["csv_gz_object"] == folder + "complaints.csv.gz"
+    assert details["manifest_object"] == folder + "manifest.json"
+
+    csv_bytes = zip_csv_bytes(sample_zip)
+    extracted = gzip.decompress(client.get_object("cfpb", details["csv_gz_object"]).read())
+    assert extracted == csv_bytes                                 # gunzip = the extracted file
+    sha = hashlib.sha256(csv_bytes).hexdigest()
+    assert minio_client.object_metadata(client, details["csv_gz_object"])["csv-sha256"] == sha
+
+    manifest = json.loads(client.get_object("cfpb", details["manifest_object"]).read())
+    run_log = last_log(client)
+    assert manifest["snapshot"] == details["object"] and manifest["run_id"] == run_log["run_id"]
+    assert manifest["zip"] == {"size_bytes": sample_zip.stat().st_size, "sha256": details["sha256"]}
+    assert manifest["csv"]["sha256"] == sha and manifest["csv"]["size_bytes"] == len(csv_bytes)
+    assert (manifest["rows_total"], manifest["rows_product"], manifest["rows_malformed"]) == (201, 200, 0)
+    assert manifest["max_date_received"] == details["scan"]["max_date_received"]
+    assert manifest["source_used"] == "local_path" and manifest["source_url"] is None
+    assert manifest["created_by"] == "historical_load" and manifest["downloaded_at"]
+
+    # companions are never taken for snapshots
+    assert historical_load.snapshots_newest_first(client) == [details["object"]]
+    assert historical_load.find_existing_by_hash(client, details["sha256"]) == details["object"]
+
+    log = run_log["details"]
+    assert log["result"] == "uploaded" and log["records"] == 201
+    assert log["high_water_mark_for_next_run"] == details["scan"]["max_date_received"]
+    assert log["csv_sha256"] == sha and log["request"]["requested_window"].startswith("full file")
+
+
+def test_manifest_of_a_url_download_has_validators_and_http_stats(client, sample_zip):
+    body = sample_zip.read_bytes()
+    details = historical_load.run(URL, client=client, session=FakeHttpSession(gets=[full(body)]), sleep=no_sleep)
+    manifest = json.loads(client.get_object("cfpb", details["manifest_object"]).read())
+    assert manifest["source_url"] == URL and manifest["source_used"] == "url"
+    assert manifest["http_validators"]["etag"] == '"v1"'
+    http = last_log(client)["details"]["http"]
+    assert http["head_status"] == 405 and http["get_statuses"] == [200]
+    assert (http["attempts"], http["retries"]) == (1, 0)
+
+
+def test_skip_scan_still_stores_the_extracted_copy(client, sample_zip):
+    details = historical_load.run(str(sample_zip), client=client, skip_scan=True)
+    manifest = json.loads(client.get_object("cfpb", details["manifest_object"]).read())
+    assert manifest["rows_total"] is None and manifest["csv"]["sha256"]
+    assert minio_client.object_exists(client, details["csv_gz_object"])
+    assert state.read_high_water_mark(client) is None             # no scan -> no mark
+
+
+def test_companion_names():
+    folder = "raw/historical/ingest_date=2026-11-05"
+    assert historical_load.companion_names(f"{folder}/complaints.csv.zip") == {
+        "csv_gz": f"{folder}/complaints.csv.gz", "manifest": f"{folder}/manifest.json"}
+    assert historical_load.companion_names(f"{folder}/complaints-1a2b3c4d.csv.zip") == {
+        "csv_gz": f"{folder}/complaints-1a2b3c4d.csv.gz", "manifest": f"{folder}/manifest-1a2b3c4d.json"}
+
+
+def put_old_snapshot(client, sample_zip, sha256: str | None = None) -> str:
+    """A snapshot as stored before the extracted copy existed: only the ZIP."""
+    import hashlib
+    import io
+
+    name = "raw/historical/ingest_date=2026-11-28/complaints.csv.zip"
+    data = sample_zip.read_bytes()
+    client.put_object("cfpb", name, io.BytesIO(data), len(data), metadata={
+        "sha256": sha256 or hashlib.sha256(data).hexdigest(), "source": URL, "run_id": "old-run",
+        "source-etag": '"v0"'})
+    return name
+
+
+def test_backfill_manifest_creates_both_objects_once(client, sample_zip, tmp_path, monkeypatch):
+    import tempfile
+
+    (tmp_path / "tmp").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    name = put_old_snapshot(client, sample_zip)
+    details = historical_load.backfill_manifest(client)
+    assert details["result"] == "created"
+    names = historical_load.companion_names(name)
+    manifest = json.loads(client.get_object("cfpb", names["manifest"]).read())
+    assert manifest["created_by"] == "backfill-manifest" and manifest["run_id"] == "old-run"
+    assert manifest["source_url"] == URL and manifest["http_validators"] == {"etag": '"v0"'}
+    assert manifest["rows_product"] == 200 and manifest["backfill_run_id"] == last_log(client)["run_id"]
+    assert minio_client.object_exists(client, names["csv_gz"])
+    assert list((tmp_path / "tmp").iterdir()) == []               # temp files cleaned up
+
+    assert historical_load.backfill_manifest(client)["result"] == "already_present"  # idempotent
+    assert historical_load.snapshots_newest_first(client) == [name]
+
+
+def test_backfill_refuses_a_zip_that_does_not_match_its_sha256(client, sample_zip):
+    put_old_snapshot(client, sample_zip, sha256="0" * 64)
+    with pytest.raises(RuntimeError, match="differs from the stored"):
+        historical_load.backfill_manifest(client)
+    assert last_log(client)["status"] == "failed"
+    assert not minio_client.list_objects(client, prefix="raw/historical/ingest_date=2026-11-28/manifest")
+
+
+def test_backfill_command_line(client, sample_zip, monkeypatch, capsys):
+    monkeypatch.setattr(minio_client, "get_client", lambda: client)
+    assert historical_load.main(["--backfill-manifest"]) == 0
+    assert "backfill-manifest result=no_snapshot" in capsys.readouterr().out
+    put_old_snapshot(client, sample_zip)
+    assert historical_load.main(["--backfill-manifest"]) == 0
+    assert "backfill-manifest result=created" in capsys.readouterr().out
+
+
+def test_blocked_run_log_has_status_outcome_and_mark(client, monkeypatch, tmp_path):
+    state.advance_high_water_mark(client, date(2026, 11, 20), "historical", "h1")
+    monkeypatch.setattr(minio_client, "get_client", lambda: client)
+    monkeypatch.setattr(historical_load.requests, "Session", blocked_session)
+    monkeypatch.setattr(historical_load, "LOCAL_ZIP", str(tmp_path / "missing.zip"))
+    assert historical_load.main([URL]) == 3
+    details = last_log(client)["details"]
+    assert details["result"] == "blocked"
+    assert details["http"]["head_status"] == 403 and details["http"]["get_statuses"] == [403]
+    assert details["high_water_mark_for_next_run"] == "2026-11-20"
+    assert details["source"] == URL and details["request"]["user_agent"] == historical_load.USER_AGENT
+
+
+def test_download_stats_count_retries_and_resumes(tmp_path):
+    body = bytes(range(256)) * 40
+    cut = 1000
+    session = FakeHttpSession(gets=[
+        FakeHttpResponse(200, body, full(body).headers, fail_after=cut),
+        FakeHttpResponse(206, body[cut:], {"ETag": '"v1"', "Content-Range": f"bytes {cut}-{len(body) - 1}/{len(body)}"}),
+    ])
+    http: dict = {}
+    historical_load.download_zip(URL, tmp_path / "out.zip", session=session, sleep=no_sleep, http=http)
+    assert http["get_statuses"] == [200, "ConnectionError", 206] and http["get_status"] == 206
+    assert (http["attempts"], http["retries"], http["resumed_from_bytes"]) == (2, 1, [cut])

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 import requests
@@ -134,3 +134,55 @@ def test_main_prints_unchanged_when_no_pages(client, monkeypatch, capsys):
     monkeypatch.setattr(api_collector.requests, "Session", lambda: FakeSession({}))
     assert api_collector.main(["--since", "2025-03-01", "--until", "2025-03-02"]) == 0
     assert "result=unchanged" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- run log (brief section 5.2)
+def read_log(client) -> dict:
+    name = minio_client.list_objects(client, prefix="state/run_logs/api_collector/")[0]
+    return json.loads(client.get_object("cfpb", name).read())
+
+
+def test_run_log_records_request_window_pages_and_mark(client):
+    import hashlib
+
+    state.advance_high_water_mark(client, date(2025, 3, 2), "historical", "h1")
+    content = page([1, 2], 2, day="2025-03-02")
+    session = FakeSession({"2025-03-02": [FakeResponse(200, content)]},
+                          errors=[FakeResponse(503)])
+    api_collector.run(until=date(2025, 3, 3), client=client, session=session, sleep=no_sleep)
+    log = read_log(client)
+    details = log["details"]
+    assert log["status"] == "succeeded" and log["started_at"] and log["finished_at"]
+    assert details["endpoint"] == api_collector.API_URL
+    assert details["request_params"]["product"] == "Debt collection" and details["request_params"]["size"] == 100
+    assert details["high_water_mark_used"] == "2025-03-02"
+    assert details["requested_window"]["start"] == (
+        date(2025, 3, 2) - timedelta(days=api_collector.OVERLAP_DAYS)).isoformat()
+    assert details["requested_window"]["end_exclusive"] == "2025-03-03"
+    assert details["pagination"]["last_completed_day"] == "2025-03-02"
+    assert details["http"]["retries"] == 1 and details["http"]["status_counts"]["503"] == 1
+    assert details["result"] == "collected" and details["records"] == 2
+    stored = details["page_objects"][0]
+    assert stored["records"] == 2
+    assert stored["sha256"] == hashlib.sha256(client.get_object("cfpb", stored["object"]).read()).hexdigest()
+    assert details["high_water_mark_for_next_run"] == "2025-03-02"
+
+
+def test_blocked_run_log_keeps_pagination_state_and_mark(client):
+    state.advance_high_water_mark(client, date(2025, 3, 1), "historical", "h1")
+    session = FakeSession({"2025-03-01": [FakeResponse(200, page(list(range(100)), 150))]})
+    session.per_day["2025-03-01"].append(FakeResponse(403))   # second page refused
+    with pytest.raises(api_collector.AccessBlocked):
+        api_collector.run(since=date(2025, 3, 1), until=date(2025, 3, 2), client=client,
+                          session=session, sleep=no_sleep)
+    details = read_log(client)["details"]
+    assert details["result"] == "blocked"
+    assert details["pagination"] == {"day": "2025-03-01", "frm": 100, "last_completed_day": None}
+    assert details["http"]["last_status"] == 403 and details["pages"] == 1
+    assert details["high_water_mark_for_next_run"] == "2025-03-01"      # not advanced
+
+
+def test_run_without_pages_is_unchanged_in_the_log(client):
+    api_collector.run(since=date(2025, 3, 1), until=date(2025, 3, 2), client=client,
+                      session=FakeSession({}), sleep=no_sleep)
+    assert read_log(client)["details"]["result"] == "unchanged"
