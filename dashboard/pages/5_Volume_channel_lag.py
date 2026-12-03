@@ -192,7 +192,9 @@ if require(lag, "processing lag aggregates"):
     row = lag.iloc[0]
 
     def days(value) -> str:
-        return "too few complaints" if value is None or pd.isna(value) else f"{value:g} days"
+        if value is None or pd.isna(value):
+            return "too few complaints"
+        return f"{value:g} day" if value == 1 else f"{value:g} days"
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Median lag", days(row["median_days"]),
