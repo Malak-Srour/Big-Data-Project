@@ -77,6 +77,8 @@ def test_validator_accepts_valid_document(db):
         {"state": "tx"},                  # must be upper-case
         {"timely": "Yes"},                # must be a boolean, not the raw string
         {"date_received": "2024-03-15"},  # must be a date, not a string
+        {"processing_lag_days": -1},      # sent before received is quarantined by Spark
+        {"year_month": "2024-3"},         # must be YYYY-MM
     ],
 )
 def test_validator_rejects_bad_document(db, bad_fields):
@@ -91,3 +93,11 @@ def test_validator_requires_date_received(db):
     del doc["date_received"]
     with pytest.raises(WriteError):
         db[COMPLAINTS].insert_one(doc)
+
+
+def test_validator_accepts_derived_fields_and_old_documents(db):
+    create_indexes(db)
+    db[COMPLAINTS].insert_one(valid_complaint(year_month="2024-03", processing_lag_days=0))
+    db[COMPLAINTS].insert_one(valid_complaint(_id=Int64(2), year_month="2024-03", processing_lag_days=None))
+    db[COMPLAINTS].insert_one(valid_complaint(_id=Int64(3)))  # loaded before the fields existed
+    assert db[COMPLAINTS].count_documents({}) == 3

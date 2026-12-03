@@ -31,6 +31,8 @@ Document shape (collection `complaints`):
       "company": "...", "state": "TX", "zip_code": "770XX",
       "company_response": "Closed with explanation", "company_public_response": "...",
       "timely": true, "submitted_via": "Web", "tags": ["Older American"],
+      "year_month": "2025-01",              # derived by Spark
+      "processing_lag_days": 3,             # derived by Spark: CFPB routing lag, not resolution time
       "_meta": {"source": "historical|api|sample", "spark_run_id": "...",
                 "ingested_at": ISODate, "load_run_id": "...", "loaded_at": ISODate}
     }
@@ -136,6 +138,19 @@ COMPLAINTS_VALIDATOR = {
             "timely": {"bsonType": ["bool", "null"]},
             "submitted_via": {"bsonType": ["string", "null"]},
             "tags": {"bsonType": "array", "items": {"bsonType": "string"}},
+            # Derived by Spark (processing/transform.py). Not required: complaints
+            # loaded before these fields existed simply do not have them.
+            "year_month": {
+                "bsonType": ["string", "null"],
+                "pattern": "^[0-9]{4}-[0-9]{2}$",
+                "description": "YYYY-MM of date_received",
+            },
+            "processing_lag_days": {
+                "bsonType": ["int", "long", "null"],
+                "minimum": 0,
+                "description": "days from date_received to date_sent_to_company (CFPB routing "
+                               "lag, not resolution time); null without a sent date",
+            },
         },
     }
 }

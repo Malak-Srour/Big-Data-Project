@@ -71,6 +71,11 @@ def test_documents_have_contract_shape(db, two_loads):
     for field in ("complaint_id", "complaint_what_happened", "consumer_disputed", "year", "_source"):
         assert field not in doc
     assert doc["_meta"]["source"] == "sample"
+    # Derived by Spark and loaded as plain fields.
+    assert doc["year_month"] == doc["date_received"].strftime("%Y-%m")
+    assert doc["processing_lag_days"] is None or doc["processing_lag_days"] >= 0
+    with_lag = db[COMPLAINTS].find_one({"processing_lag_days": {"$ne": None}})
+    assert with_lag["processing_lag_days"] == (with_lag["date_sent_to_company"] - with_lag["date_received"]).days
 
 
 def test_load_runs_recorded(db, two_loads, expected_rows):
