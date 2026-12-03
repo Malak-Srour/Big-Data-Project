@@ -7,7 +7,7 @@ in a terminal (Git Bash, macOS/Linux shell or WSL). Without GNU make, use the
 The example numbers below come from the data of 2026-11-28. After a new run they can be a
 little different: always read them from the screen.
 
-Slides: [`docs/demo.html`](demo.html) (open it in a browser; arrow keys or Space to step, `F` = full screen, `P` = present mode). The spoken 10-minute talk for two speakers is in [`presentation_script.md`](presentation_script.md).
+Slides: [`docs/demo.html`](demo.html) (open it in a browser; arrow keys or Space to step, `F` = full screen, `P` = present mode). The spoken 10-minute talk for two speakers is in [`presentation_script.docx`](presentation_script.docx).
 
 ## Before the demo (the same day, not live)
 
