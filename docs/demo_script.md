@@ -131,6 +131,11 @@ Open <http://localhost:8501> (or the port set in `DASHBOARD_PORT`, e.g. <http://
   sent to the company the same day. That is the CFPB's routing time, not the company's
   resolution time."
 
+- **Project scope:** "What the brief required, what we did differently and what we added.
+  Most requirements are done; the honest list is at the top: the API is blocked, so updates
+  come from the official daily file, and the technical report and reflections are still to
+  write."
+
 **Say for every page:** "Each chart states its date range and denominator, small groups
 (fewer than 100 complaints) are marked, and the limitations note is always there: these are
 published complaints, not a measure of company quality."

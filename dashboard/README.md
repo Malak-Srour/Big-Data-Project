@@ -20,6 +20,8 @@ has a table view with a download-as-CSV button, and carries the limitations note
 | `pages/1_Sub_issues.py` | ✅ | Q1–Q3: issue shares, top sub-issues (share of all / within its issue), monthly trend of the top 5 sub-issues (count or share of the month), issue mix by type of debt (one type or grid). |
 | `pages/2_States.py` | ✅ | Q4–Q5: complaints per state (per 100,000 residents or counts), largest issue-mix gaps vs national, one state vs national (diverging bars). |
 | `pages/3_Responses.py` | ✅ | Q6–Q8: tiles (relief, monetary relief, timely, in progress) nationally or per state, response category shares, timely rate by month and lowest/highest states, relief per issue (monetary vs non-monetary). |
+| `pages/6_Project_scope.py` | ✅ | What the course brief required, what is done differently or not done (shown first), and what the team added: tiles per status, filters by group and status, search, the table + CSV. Reads `brief_coverage.json` (no database: works when MongoDB is down). |
+| `brief_coverage.json`, `brief_coverage.py` | ✅ | The coverage table (one source) and the module that reads it and generates `docs/brief_coverage.md` (`python -m dashboard.brief_coverage`). |
 | `pages/4_Data_quality.py` | ✅ | Latest Spark quality report: rows through the layers, quality gate (5% limit), quarantine reasons, empty values per column; history of quality reports and MongoDB loads; "Raw layer files" table from `raw_manifest` (message if it is not built yet). |
 | `Dockerfile` | ✅ | Streamlit image (built from the repo root so it can import `database/`) |
 

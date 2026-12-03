@@ -36,7 +36,8 @@ once a day.
 
 Questions: [docs/questions.md](docs/questions.md) · Metrics: [docs/metrics.md](docs/metrics.md) ·
 Fields: [docs/data_dictionary.md](docs/data_dictionary.md) ·
-Architecture: [docs/architecture.md](docs/architecture.md) · Demo: [docs/demo_script.md](docs/demo_script.md)
+Architecture: [docs/architecture.md](docs/architecture.md) · Demo: [docs/demo_script.md](docs/demo_script.md) ·
+**What the course brief required and what we added:** [docs/brief_coverage.md](docs/brief_coverage.md)
 
 > **Limitations.** Published complaints only; counts do not measure company quality,
 > market share or the true prevalence of problems.
@@ -203,10 +204,11 @@ equivalent in the table above.
 | States (Q4–Q5) | Complaints per state and per 100,000 residents, issue mix vs national | `agg_state`, `agg_state_issue_mix` |
 | Responses (Q6–Q8) | How complaints are closed, relief rate, timely rate, relief by issue | `agg_response`, `agg_timely`, `agg_response_by_issue` |
 | Data quality | Rows through the layers, quality gate, quarantine reasons, empty values, load history, raw files + manifest | `quality_reports`, `load_runs`, `raw_manifest` |
+| Project scope (brief) | What the course brief required, what is done differently or not done, what the team added; filters by group and status | `dashboard/brief_coverage.json` (no database) |
 | Volume, channel & lag (CM1–CM3) | Complaints per month and year with the change, submission channel and its change by year, processing lag | `agg_monthly`, `agg_yearly`, `agg_channel`, `agg_channel_yearly`, `agg_lag`, `agg_lag_monthly` |
 
 Every page handles an empty database and a stopped MongoDB with a message instead of an
-error, and never shows single complaint records.
+error (the Project scope page needs no database at all), and never shows single complaint records.
 
 ## Where each question is answered
 
@@ -270,7 +272,7 @@ a browser) or `make sample` (streams from CFPB). Offline fallback:
 | [`ingestion/`](ingestion/) | Historical load / daily snapshot, API collector, scheduler, MinIO and run-log helpers, sample builders |
 | [`processing/`](processing/) | Spark schema, transformations (incl. derived `year_month`, `processing_lag_days` and the monthly cube), validation rules, quality report, the Spark job |
 | [`database/`](database/) | MongoDB client, loader + indexes + validator, query functions (Q1–Q8, CM1–CM3), aggregate builders, population reference file, index evidence script |
-| [`dashboard/`](dashboard/) | Streamlit app (home + 6 pages: Explorer, Sub-issues, States, Responses, Data quality, Volume, channel & lag), shared helpers, the Explorer's filter logic, Dockerfile |
+| [`dashboard/`](dashboard/) | Streamlit app (home + 7 pages: Explorer, Sub-issues, States, Responses, Data quality, Volume, channel & lag, Project scope), shared helpers, the Explorer's filter logic, Dockerfile |
 | [`analytics/`](analytics/) | Analysis notebook (committed with its outputs) |
 | [`tests/`](tests/) | Two test suites (pipeline container, dashboard container): unit, integration, end-to-end, smoke and dashboard page tests, fakes, the dev sample |
 | [`config/`](config/) | `.env.example`, MinIO init script |
