@@ -6,6 +6,7 @@ MongoDB collections built by database/aggregates.py (never the 1.2M-row `complai
 The home page (function `home` below) shows:
   * whether MongoDB is reachable (never crashes when it is down: friendly message),
   * headline numbers from agg_overview and when the data was last updated,
+  * a link to the Explorer (filters on month, state, issue, type of debt, channel),
   * one key finding per section, with a link to the page that explains it,
   * the full limitations note.
 The analysis pages live in dashboard/pages/ and are listed in st.navigation at the end.
@@ -106,6 +107,15 @@ def home() -> None:
                "(both days included). Every chart and share uses this window.")
     last_updated()
 
+    # --- Explorer: the filterable view ------------------------------------------
+    with st.container(border=True):
+        st.markdown("**🔎 Explorer: filter the complaints yourself**")
+        st.write("Choose a range of months and any states, issues, types of debt and "
+                 "submission channels: complaints, timely rate, relief rate, processing lag, "
+                 "the monthly trend, the issue mix, states, channels and responses are "
+                 "recomputed for your selection.")
+        st.page_link("pages/0_Explorer.py", label="Open Explorer", icon="➡️")
+
     # --- Key findings: one per section, computed from the aggregates ------------
     st.subheader("Key findings")
     issues = load("agg_issue", sort=[("count", -1)])
@@ -114,6 +124,9 @@ def home() -> None:
     responses = load("agg_response", {"scope": "national"})
     timely = load("agg_timely", {"by": "overall"})
     quality = load("quality_reports", sort=[("run_id", -1)])
+    yearly = load("agg_yearly", sort=[("year", 1)])
+    channels = load("agg_channel", sort=[("count", -1)])
+    lag = load("agg_lag")
 
     left, right = st.columns(2)
     with left:
@@ -157,6 +170,20 @@ def home() -> None:
             text = "No quality report copied to MongoDB yet."
         finding("Data quality", text, "pages/4_Data_quality.py", "Open Data quality")
 
+    full = yearly[yearly["complete_year"]] if "complete_year" in yearly else yearly.iloc[0:0]
+    if not full.empty and not channels.empty and not lag.empty:
+        first, latest = full.iloc[0], full.iloc[-1]
+        c, g = channels.iloc[0], lag.iloc[0]
+        text = (f"Complaints per month went from {first['monthly_average']:,.0f} in "
+                f"{first['year']} to {latest['monthly_average']:,.0f} in {latest['year']} "
+                f"(complete years). {c['share_pct']:.1f}% arrive via {c['submitted_via']}; "
+                f"{g['same_day_pct']:.1f}% are sent to the company the day they arrive "
+                "(routing time, not resolution time).")
+    else:
+        text = "Volume, channel and lag aggregates not built yet."
+    finding("Volume, channel and processing lag (CM1–CM3)", text,
+            "pages/5_Volume_channel_lag.py", "Open Volume, channel and lag")
+
     st.divider()
     st.warning(LIMITATIONS, icon="⚠️")
 
@@ -170,9 +197,11 @@ st.set_page_config(page_title="Debt Collection Complaints – CFPB (Option 4)", 
                    layout="wide")
 navigation = st.navigation([
     st.Page(home, title="Home", icon="📊", default=True),
+    st.Page("pages/0_Explorer.py", title="Explorer (filters)", icon="🔎"),
     st.Page("pages/1_Sub_issues.py", title="Sub-issues (Q1–Q3)", icon="🧾"),
     st.Page("pages/2_States.py", title="States (Q4–Q5)", icon="🗺️"),
     st.Page("pages/3_Responses.py", title="Responses (Q6–Q8)", icon="📨"),
+    st.Page("pages/5_Volume_channel_lag.py", title="Volume, channel, lag (CM1–CM3)", icon="📈"),
     st.Page("pages/4_Data_quality.py", title="Data quality", icon="🧪"),
 ])
 navigation.run()
