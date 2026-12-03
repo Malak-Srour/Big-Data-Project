@@ -101,6 +101,7 @@ RAW_PREFIX = "raw/historical/"
 OBJECT_FILENAME = "complaints.csv.zip"
 USER_AGENT = "cfpb-debt-collection-student-project/0.1 (university coursework)"
 CHUNK = 1 << 20  # 1 MiB
+GZIP_LEVEL = 6   # zlib default: about twice as fast as level 9 on the multi-GB CSV, a few % larger
 KEEP_SNAPSHOTS = int(os.getenv("RAW_SNAPSHOT_KEEP", "2"))
 DOWNLOAD_ATTEMPTS = int(os.getenv("CFPB_DOWNLOAD_ATTEMPTS", "5"))
 RETRY_STATUSES = {429, 500, 502, 503, 504}
@@ -381,7 +382,7 @@ def _open_gzip(path: Path):
     Returns (gzip writer, underlying file); close both, the writer first.
     """
     target = open(path, "wb")
-    return gzip.GzipFile(filename="", mode="wb", fileobj=target, mtime=0), target
+    return gzip.GzipFile(filename="", mode="wb", fileobj=target, mtime=0, compresslevel=GZIP_LEVEL), target
 
 
 def scan_zip(zip_path: Path, product: str = PRODUCT, extract_to: Path | None = None,
