@@ -17,8 +17,8 @@ Slides: [`docs/demo.html`](demo.html) (open it in a browser; arrow keys or Space
    If CFPB published a new bulk file that day, this downloads it (~370 MB) and runs Spark,
    the load and the aggregates (~35 min). Doing it **before** the demo means that the live
    `make pipeline` in step 5 finds "nothing new" and finishes in seconds.
-3. Run the tests once: `make test` (= `docker compose exec -T pipeline pytest -v tests`; 180
-   passed, 1 skipped, about 5 min) and `make test-dashboard` (51 passed).
+3. Run the tests once: `make test` (= `docker compose exec -T pipeline pytest -v tests`; 184
+   passed, 1 skipped, about 5 min) and `make test-dashboard` (54 passed).
 4. Open these tabs: dashboard <http://localhost:8501> (8501 by default; 8502 if `DASHBOARD_PORT=8502`
    is set in `.env`, as on the team laptop), MinIO console <http://localhost:9001>
    (log in with `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` from `.env`), and
@@ -158,10 +158,10 @@ docker compose exec -T pipeline pytest -q tests/test_ingestion_api.py tests/test
 
 **Say:** "These run in seconds with a fake MinIO and a fake HTTP server: the 403 fallback,
 resume of broken downloads, 'nothing new' detection, retention. `make test` also runs the
-Spark, MongoDB and end-to-end tests, on separate test databases and a separate bucket: 180
+Spark, MongoDB and end-to-end tests, on separate test databases and a separate bucket: 184
 pass. One end-to-end test feeds 10% bad rows and checks that the quality gate stops the job.
 `make test-dashboard` runs every page with data, with an empty database and with MongoDB
-down: 51 pass."
+down: 54 pass."
 
 ## If something fails during the demo
 

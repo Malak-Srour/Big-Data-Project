@@ -147,6 +147,7 @@ Run on 2026-12-03, after the full real run (process, load, aggregate; scheduler 
 |---|---|---|
 | Pipeline | `docker compose exec -T pipeline pytest -q tests` | **180 passed, 1 skipped** (the skipped file is `test_dashboard_pages.py`: no Streamlit in that image), 4 min 15 s |
 | Dashboard | `docker compose exec -T dashboard pytest -v tests/test_dashboard_logic.py tests/test_dashboard_pages.py` | **51 passed** (22 logic + 29 page tests) |
+| Both, again on 2026-12-04 after the Project scope page and `test_brief_coverage.py` were added | the same two commands | Pipeline: **184 passed, 1 skipped** (4 min 28 s). Dashboard: **54 passed** (22 logic + 32 page tests) |
 
 Spot checks of the Explorer against the serving layer on the real data (default filters =
 analysis window 2017-05 to 2026-09): 1,063,945 complaints (= `agg_overview`), timely rate 96.9 %
