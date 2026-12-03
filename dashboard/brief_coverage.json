@@ -1,0 +1,1264 @@
+{
+ "title": "Brief coverage: what the course brief required, what we did differently, what we added",
+ "checked_on": "2026-12-03",
+ "statuses": {
+  "Done": "Done as the brief asks.",
+  "Done differently": "Done, but not exactly as the brief asks (the note says how and why).",
+  "Not done": "Not done.",
+  "Document still to write": "A document the brief asks for that is not written yet.",
+  "Extra": "Not asked by the brief: work the team added."
+ },
+ "summary_lines": [
+  "The official CFPB API answers HTTP 403 to our automated client, so the API collector is built and tested only against a fake server. Real updates come from the official daily bulk file.",
+  "The technical report (4,000-5,000 words) and the two individual reflections are not written yet.",
+  "There is no freshness threshold and no test for one: freshness is shown as dates (newest complaint, last load, aggregates built), not as one ingestion-lag number.",
+  "Path names differ from the brief's example: `raw/historical/` instead of `raw/cfpb/full_load/`, `page_N.json` instead of `response_N.json`, no `domain=` level, and the quality report is `quality/run_id=<id>.json`.",
+  "The extracted CSV is stored gzip-compressed (`complaints.csv.gz`, 373 MB instead of 5.9 GB); gunzip gives the exact file.",
+  "Only the monthly cube is built by Spark; the per-question dashboard collections are built by MongoDB aggregation pipelines.",
+  "Quality rules are partly simpler than the brief: category changes are handled by one rule (the analysis starts in May 2017), unexpected `timely` values become empty, and there is one 5 % quarantine limit instead of a threshold per field.",
+  "Some tests are manual or run in a special way: dashboard tests use a hand-installed pytest (the image rebuild failed on a slow network); the 400 px check and query latency are measured by hand.",
+  "Other differences: the sample curated output is made on demand (not committed), a two-person team covers the five roles, and the demonstration is planned for 10 minutes instead of 15."
+ ],
+ "rows": [
+  {
+   "group": "Required",
+   "section": "5 Architecture",
+   "requirement": "Layer 1 Collection: Python collector, historical download and scheduled incremental collection",
+   "where": "`ingestion/historical_load.py`, `ingestion/api_collector.py`, `ingestion/scheduler.py` (service `scheduler`, daily 02:00 UTC)",
+   "status": "Done differently",
+   "note": "Both collectors are written. The official API answers HTTP 403 to automated clients from our network, so the API collector is tested only with a fake server; the real daily updates come from the official daily bulk file (same CFPB data)."
+  },
+  {
+   "group": "Required",
+   "section": "5 Architecture",
+   "requirement": "Layer 2 Raw storage in MinIO",
+   "where": "bucket `cfpb`, prefixes `raw/historical/`, `raw/api/`",
+   "status": "Done",
+   "note": "Source files stored unchanged, with SHA-256."
+  },
+  {
+   "group": "Required",
+   "section": "5 Architecture",
+   "requirement": "Layer 3 Processing with Apache Spark",
+   "where": "`processing/spark_job.py`, `processing/transform.py`, `processing/quality.py`",
+   "status": "Done",
+   "note": "PySpark 3.5 in local mode in the `pipeline` container."
+  },
+  {
+   "group": "Required",
+   "section": "5 Architecture",
+   "requirement": "Layer 4 Serving in MongoDB",
+   "where": "`database/load_mongo.py`, collection `complaints`, `agg_*` collections",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "5 Architecture",
+   "requirement": "Layer 5 Analysis: reproducible notebook or script with saved outputs",
+   "where": "`analytics/analysis.ipynb` (committed with outputs; `make notebook`)",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "5 Architecture",
+   "requirement": "Layer 6 Visualisation in Streamlit",
+   "where": "`dashboard/app.py`, `dashboard/pages/`",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "5 Architecture",
+   "requirement": "Layer 7 Operations: Docker Compose and GitHub",
+   "where": "`docker-compose.yml`, `Makefile`, `README.md`, git history",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "5 Architecture",
+   "requirement": "Historical and incremental paths converge on the same curated schema",
+   "where": "`transform.from_raw_csv` and `transform.from_api_pages` -> `CURATED_SCHEMA` (`processing/schema.py`)",
+   "status": "Done",
+   "note": "Tested with the sample and fake API pages (`test_from_api_pages_types_and_lineage`). Real curated data comes only from the bulk file (API blocked)."
+  },
+  {
+   "group": "Required",
+   "section": "5 Architecture",
+   "requirement": "The dashboard never reads the raw layer",
+   "where": "`dashboard/common.py::load` reads only MongoDB (`agg_*`, `load_runs`, `quality_reports`, `raw_manifest`)",
+   "status": "Done",
+   "note": "`raw_manifest` holds only file metadata (name, size, SHA-256, counts), no records."
+  },
+  {
+   "group": "Required",
+   "section": "5 Architecture",
+   "requirement": "Batch, not streaming",
+   "where": "`ingestion/scheduler.py` (one run per day)",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "5.2 Run log",
+   "requirement": "Run id and start/end timestamps",
+   "where": "`ingestion/common/state.py::RunLog` -> MinIO `state/run_logs/<step>/<run_id>.json`",
+   "status": "Done",
+   "note": "Also `duration_s` and `status`; a failed run is logged with the error."
+  },
+  {
+   "group": "Required",
+   "section": "5.2 Run log",
+   "requirement": "Source URL/endpoint and non-secret request parameters",
+   "where": "run log `endpoint`, `request_params` (API); `source`, `request` (bulk file)",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "5.2 Run log",
+   "requirement": "Requested date window and pagination state",
+   "where": "run log `requested_window`, `pagination` (`api_collector.collect`)",
+   "status": "Done",
+   "note": "The bulk file has no window or pages; its log says so (`REQUEST_NOTES`)."
+  },
+  {
+   "group": "Required",
+   "section": "5.2 Run log",
+   "requirement": "HTTP status, retry count and final outcome",
+   "where": "run log `http` (`requests`, `retries`, `last_status`, `status_counts`), `result`, `status`",
+   "status": "Done",
+   "note": "Example: the real API run of 2026-12-03 logged `403`, result `blocked`."
+  },
+  {
+   "group": "Required",
+   "section": "5.2 Run log",
+   "requirement": "Raw file name or object path",
+   "where": "run log `prefix`, `page_objects` (API); `object`, `csv_gz_object`, `manifest_object` (bulk file)",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "5.2 Run log",
+   "requirement": "Record count and, where feasible, file checksum",
+   "where": "run log `records`, per-page `sha256`; `sha256`, `csv_sha256` for the bulk file",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "5.2 Run log",
+   "requirement": "High-water mark for the next run",
+   "where": "run log `high_water_mark_for_next_run` (`state.note_high_water_mark`); `state/high_water_mark.json`",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "8.1 Historical collection",
+   "requirement": "Scripted, reproducible download of the full CSV ZIP",
+   "where": "`ingestion/historical_load.py` (`make snapshot`, `make ingest`)",
+   "status": "Done",
+   "note": "Conditional GET, resume with HTTP Range, bounded retries."
+  },
+  {
+   "group": "Required",
+   "section": "8.1 Historical collection",
+   "requirement": "Never edit the source file",
+   "where": "ZIP uploaded byte for byte; SHA-256 in object metadata and manifest",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "8.1 Historical collection",
+   "requirement": "Store the original archive in a dated raw path",
+   "where": "`raw/historical/ingest_date=YYYY-MM-DD/complaints.csv.zip`",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "8.1 Historical collection",
+   "requirement": "Store an extracted copy in the same dated path",
+   "where": "`raw/historical/ingest_date=YYYY-MM-DD/complaints.csv.gz`",
+   "status": "Done differently",
+   "note": "The extracted CSV is stored gzip-compressed: the plain file is 5.9 GB and the laptop disk is small. Unzipped it is the exact extracted file; its SHA-256 is in the manifest. Only the newest snapshot (2026-11-28) has it; the older kept snapshot (2026-11-22) was stored before this feature."
+  },
+  {
+   "group": "Required",
+   "section": "8.1 Historical collection",
+   "requirement": "Manifest with source, download time, size, checksum and record count",
+   "where": "`raw/historical/ingest_date=.../manifest.json`; MongoDB `raw_manifest`; Data quality page",
+   "status": "Done",
+   "note": "Real manifest: 19,514,116 rows, 1,248,220 Debt collection rows, ZIP 373,082,280 bytes, SHA-256 of ZIP and CSV."
+  },
+  {
+   "group": "Required",
+   "section": "8.1 Historical collection",
+   "requirement": "Another team member can repeat the load from an empty environment",
+   "where": "`README.md` Quick start (fresh clone); local inbox `data/complaints.csv.zip` when the URL is blocked",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "8.2 Incremental collection",
+   "requirement": "Use the official API with a defined time window",
+   "where": "`ingestion/api_collector.py` (`--since`/`--until`, high-water mark)",
+   "status": "Done differently",
+   "note": "Written and tested with a fake server, but the real API refuses our client with HTTP 403 (we do not disguise the client). Real incremental updates come from the official daily bulk file (HEAD/conditional GET, then the scheduler)."
+  },
+  {
+   "group": "Required",
+   "section": "8.2 Incremental collection",
+   "requirement": "Persist raw API results before transformation",
+   "where": "`raw/api/ingest_date=.../run_id=.../page_NNNNN.json`, stored unchanged",
+   "status": "Done",
+   "note": "No real API pages exist in MinIO (API blocked); tested with `FakeMinio`."
+  },
+  {
+   "group": "Required",
+   "section": "8.2 Incremental collection",
+   "requirement": "Handle pagination",
+   "where": "`api_collector.collect` (`frm` offset, 100 per page, one day at a time)",
+   "status": "Done",
+   "note": "Test `test_paginates_and_stores_pages_unchanged`."
+  },
+  {
+   "group": "Required",
+   "section": "8.2 Incremental collection",
+   "requirement": "Handle timeouts, rate errors (429) and temporary failures (5xx, network)",
+   "where": "`api_collector.fetch_page` (60 s timeout, `RETRY_STATUSES`, `Retry-After`)",
+   "status": "Done",
+   "note": "Test `test_retries_then_succeeds` (503, connection error, 429). A timeout takes the same path as a network error."
+  },
+  {
+   "group": "Required",
+   "section": "8.2 Incremental collection",
+   "requirement": "Bounded retries with logging",
+   "where": "`fetch_page` (max attempts, exponential backoff), run log `http.retries`",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "8.2 Incremental collection",
+   "requirement": "High-water mark",
+   "where": "`state/high_water_mark.json`; moves forward only after a fully successful run",
+   "status": "Done",
+   "note": "Tests `test_advances_high_water_mark_on_success`, `test_high_water_mark_never_moves_backwards`."
+  },
+  {
+   "group": "Required",
+   "section": "8.2 Incremental collection",
+   "requirement": "Small overlap between windows",
+   "where": "`OVERLAP_DAYS` = 3 (`CFPB_API_OVERLAP_DAYS`)",
+   "status": "Done",
+   "note": "Test `test_uses_high_water_mark_minus_overlap`."
+  },
+  {
+   "group": "Required",
+   "section": "8.2 Incremental collection",
+   "requirement": "Duplicates removed by Complaint ID",
+   "where": "`transform.deduplicate`",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "8.2 Incremental collection",
+   "requirement": "Re-running the same window creates no duplicate curated records",
+   "where": "full recompute in `spark_job` + dedupe; upsert by `_id` in `load_mongo`",
+   "status": "Done",
+   "note": "Tests `test_minio_pipeline` (second run, same curated count), `test_load_is_idempotent`."
+  },
+  {
+   "group": "Required",
+   "section": "8.3 Raw naming",
+   "requirement": "Paths separate source type and ingestion date",
+   "where": "`raw/historical/ingest_date=YYYY-MM-DD/`, `raw/api/ingest_date=YYYY-MM-DD/run_id=<id>/`",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "8.3 Raw naming",
+   "requirement": "Full load path like `raw/cfpb/full_load/ingest_date=YYYY-MM-DD/complaints.csv.zip`",
+   "where": "bucket `cfpb`, `raw/historical/ingest_date=YYYY-MM-DD/complaints.csv.zip`",
+   "status": "Done differently",
+   "note": "The bucket is called `cfpb` (so `cfpb/` comes before `raw/`), and the folder is `historical`, not `full_load`. Same information, different order; the brief calls its structure \"one acceptable structure\"."
+  },
+  {
+   "group": "Required",
+   "section": "8.3 Raw naming",
+   "requirement": "API path like `raw/cfpb/api/ingest_date=.../run_id=.../response_<page>.json`",
+   "where": "`raw/api/ingest_date=.../run_id=.../page_00001.json`",
+   "status": "Done differently",
+   "note": "Files are named `page_<number>.json` instead of `response_<page>.json`."
+  },
+  {
+   "group": "Required",
+   "section": "8.3 Raw naming",
+   "requirement": "Curated path like `curated/complaints/domain=<group-domain>/year=YYYY/month=MM/`",
+   "where": "`curated/complaints/year=YYYY/month=M/`",
+   "status": "Done differently",
+   "note": "No `domain=` level: the project holds one domain only (Debt collection). Spark writes the month without a leading zero (`month=1`)."
+  },
+  {
+   "group": "Required",
+   "section": "8.3 Raw naming",
+   "requirement": "Quality report path like `quality/run_id=<value>/quality_report.json`",
+   "where": "`quality/run_id=<value>.json`",
+   "status": "Done differently",
+   "note": "One JSON file per run instead of a folder with `quality_report.json`; also copied to MongoDB `quality_reports`."
+  },
+  {
+   "group": "Required",
+   "section": "8.4 Spark processing",
+   "requirement": "Explicit schema or controlled inference, plus validation",
+   "where": "`processing/schema.py` (`RAW_SCHEMA`, `CURATED_SCHEMA`, header check `enforceSchema=false`)",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "8.4 Spark processing",
+   "requirement": "Standardised column names and trimmed strings",
+   "where": "`transform.from_raw_csv` (snake_case), `transform.standardize` (trim, empty -> null)",
+   "status": "Done",
+   "note": "Test `test_standardize_cleans_values`."
+  },
+  {
+   "group": "Required",
+   "section": "8.4 Spark processing",
+   "requirement": "Date parsing with invalid-date detection",
+   "where": "typed CSV read with corrupt-record column; `from_api_pages` flags unparseable dates; reason `malformed_row`",
+   "status": "Done",
+   "note": "Test `test_validate_rules` (malformed row). Real run: 0 malformed rows."
+  },
+  {
+   "group": "Required",
+   "section": "8.4 Spark processing",
+   "requirement": "Normalise yes/no and missing categorical values",
+   "where": "`transform.standardize` (`timely` -> boolean, empty strings -> null, `tags` -> array)",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "8.4 Spark processing",
+   "requirement": "Filter to the group's product domain",
+   "where": "`transform.filter_product` (product = \"Debt collection\")",
+   "status": "Done",
+   "note": "Test `test_filter_product_keeps_only_debt_collection`."
+  },
+  {
+   "group": "Required",
+   "section": "8.4 Spark processing",
+   "requirement": "Deduplicate by Complaint ID with a documented tie-breaking rule",
+   "where": "`transform.deduplicate`; rule in `processing/README.md`",
+   "status": "Done",
+   "note": "Newest `_ingested_at` wins; on a tie the API row wins over the bulk file. Tests `test_deduplicate_*`."
+  },
+  {
+   "group": "Required",
+   "section": "8.4 Spark processing",
+   "requirement": "Derived year, month and year-month",
+   "where": "`transform.to_curated` (`year`, `month`, `year_month`)",
+   "status": "Done",
+   "note": "Test `test_to_curated_derives_year_month_and_lag`."
+  },
+  {
+   "group": "Required",
+   "section": "8.4 Spark processing",
+   "requirement": "Derived processing lag (received -> sent to company), kept apart from resolution time",
+   "where": "`processing_lag_days` (`transform.derived_columns`); docs/metrics.md M14",
+   "status": "Done",
+   "note": "Named and documented as the CFPB routing lag, not company resolution time."
+  },
+  {
+   "group": "Required",
+   "section": "8.4 Spark processing",
+   "requirement": "Quarantine or report rejected and suspicious records",
+   "where": "`transform.validate` -> `quarantine/run_id=<id>/` with `reason`",
+   "status": "Done",
+   "note": "Real run 2026-12-03: 1,908 quarantined (1,754 sent before received, 154 unknown state)."
+  },
+  {
+   "group": "Required",
+   "section": "8.4 Spark processing",
+   "requirement": "Curated record-level data",
+   "where": "`curated/complaints/` Parquet, partitioned by year/month",
+   "status": "Done",
+   "note": "1,246,312 rows on 2026-12-03."
+  },
+  {
+   "group": "Required",
+   "section": "8.4 Spark processing",
+   "requirement": "Dashboard-ready aggregates",
+   "where": "Spark: `aggregates/monthly_cube/` -> `agg_cube_monthly`; MongoDB: the other `agg_*` collections (`database/aggregates.py`)",
+   "status": "Done differently",
+   "note": "One aggregate (the monthly cube, 206,708 rows) is built by Spark. The per-question collections are built by MongoDB aggregation pipelines from the loaded data, so the notebook and dashboard use the same query functions."
+  },
+  {
+   "group": "Required",
+   "section": "8.5 Data quality",
+   "requirement": "Uniqueness: Complaint ID not null and unique; duplicate count before/after",
+   "where": "rule `missing_complaint_id`; report `duplicates_removed`; MongoDB `_id` = complaint_id",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "8.5 Data quality",
+   "requirement": "Completeness: missingness per field",
+   "where": "report `null_rate` (every curated column); Data quality page; notebook section 6",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "8.5 Data quality",
+   "requirement": "Validity: dates parse",
+   "where": "rules `malformed_row`, `missing_date_received`, `sent_before_received`",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "8.5 Data quality",
+   "requirement": "Validity: `timely` within expected values",
+   "where": "`standardize`: Yes/No -> true/false",
+   "status": "Done differently",
+   "note": "Any other value becomes null and shows in the null rate of `timely`; it is not quarantined or listed apart."
+  },
+  {
+   "group": "Required",
+   "section": "8.5 Data quality",
+   "requirement": "Validity: state codes follow an approved reference",
+   "where": "`VALID_STATE_CODES` (`processing/schema.py`), rule `unknown_state`",
+   "status": "Done",
+   "note": "154 rows quarantined in the last run."
+  },
+  {
+   "group": "Required",
+   "section": "8.5 Data quality",
+   "requirement": "Consistency: product/issue/sub-issue combinations reviewed for historical changes",
+   "where": "docs/metrics.md R2, docs/questions.md",
+   "status": "Done differently",
+   "note": "We found that the CFPB changed the debt collection issue and sub-issue list on 24 April 2017, so every analysis starts in May 2017 (rule R2). There is no automatic check of each issue/sub-issue pair; older categories stay in the data (they appear in the Explorer if the date range starts before 2017-05)."
+  },
+  {
+   "group": "Required",
+   "section": "8.5 Data quality",
+   "requirement": "Timeliness: latest source date and ingestion lag; freshness metric",
+   "where": "report `date_received_max`; manifest `max_date_received`; `last_updated()` caption on every page",
+   "status": "Done differently",
+   "note": "Every page shows the newest complaint date, the MongoDB load time and the aggregate build time. The ingestion lag is not computed as one number and there is no freshness threshold that fails a run."
+  },
+  {
+   "group": "Required",
+   "section": "8.5 Data quality",
+   "requirement": "Integrity: record counts reconcile across raw, curated and loaded layers",
+   "where": "Data quality page \"Rows through the layers\"; `load_runs`; cube check `cube_reconciled`",
+   "status": "Done",
+   "note": "2026-12-03: 1,248,220 raw Debt collection rows - 1,908 quarantined = 1,246,312 curated = 1,246,312 in MongoDB = cube sum."
+  },
+  {
+   "group": "Required",
+   "section": "8.5 Data quality",
+   "requirement": "Acceptance thresholds defined before looking at the results",
+   "where": "`DEFAULT_MAX_QUARANTINE_SHARE = 0.05` (`processing/quality.py`), cube reconciliation; work plan",
+   "status": "Done differently",
+   "note": "One gate threshold (at most 5 % quarantined) plus the cube reconciliation, both set before the first real run. There are no separate thresholds per field (for example for null rates)."
+  },
+  {
+   "group": "Required",
+   "section": "8.6 MongoDB",
+   "requirement": "A curated complaint collection",
+   "where": "`complaints` (1,246,312 documents)",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "8.6 MongoDB",
+   "requirement": "At least one aggregate collection designed for the dashboard",
+   "where": "`agg_*` (17 collections incl. `agg_cube_monthly`)",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "8.6 MongoDB",
+   "requirement": "Complaint ID as stable identifier with uniqueness",
+   "where": "`_id` = complaint_id (unique by MongoDB)",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "8.6 MongoDB",
+   "requirement": "Indexes for the dashboard's actual filters",
+   "where": "`COMPLAINT_INDEXES` in `database/load_mongo.py` (date, state+date, issue+sub-issue+date, sub-product+date, response+date, company); `year_month` index on `agg_cube_monthly`",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "8.6 MongoDB",
+   "requirement": "Document whether dates are native date types and why",
+   "where": "docs/data_dictionary.md, docs/architecture.md",
+   "status": "Done",
+   "note": "Stored as native BSON dates (midnight UTC), because MongoDB has no plain date type and range filters need real dates."
+  },
+  {
+   "group": "Required",
+   "section": "8.6 MongoDB",
+   "requirement": "At least five meaningful aggregation queries",
+   "where": "`database/queries.py` (Q1-Q8, CM1-CM3: 17 query functions that run MongoDB aggregations)",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "8.6 MongoDB",
+   "requirement": "Measured query execution before and after indexing",
+   "where": "docs/performance.md \"Index evidence\"; `database/index_evidence.py`",
+   "status": "Done",
+   "note": "Method: the same query with the planner's index and forced to a collection scan (`hint($natural)`), with `explain`. Indexes are not dropped."
+  },
+  {
+   "group": "Required",
+   "section": "8.6 MongoDB",
+   "requirement": "Bulk loading or upsert so repeated runs are safe",
+   "where": "`load_mongo` (`bulk_write` of `ReplaceOne(upsert=True)`)",
+   "status": "Done",
+   "note": "Test `test_load_is_idempotent`."
+  },
+  {
+   "group": "Required",
+   "section": "8.7 Reproducibility",
+   "requirement": "Docker Compose",
+   "where": "`docker-compose.yml` (project `cfpb-platform`: minio, mongodb, pipeline, scheduler, dashboard)",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "8.7 Reproducibility",
+   "requirement": "Secrets and environment values outside source code",
+   "where": "`.env` (git-ignored), read by Compose",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "8.7 Reproducibility",
+   "requirement": "Example environment file with placeholders",
+   "where": "`config/.env.example`",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "8.7 Reproducibility",
+   "requirement": "Pinned dependency versions",
+   "where": "`requirements-*.txt` (all `==`), image tags (`mongo:7.0.45`, MinIO release tags, `python:3.11.18`)",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "8.7 Reproducibility",
+   "requirement": "Start, stop, reset and test instructions",
+   "where": "`README.md` (Make commands, Quick start, Troubleshooting); `Makefile`",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "8.7 Reproducibility",
+   "requirement": "A small development sample or sampling script",
+   "where": "`tests/sample/sample.csv` (5,000 rows), `ingestion/make_sample.py`, `ingestion/make_synthetic_sample.py`",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "8.7 Reproducibility",
+   "requirement": "The full dataset is not committed",
+   "where": "`.gitignore` (`data/`, `*.zip`, `*.csv` except the sample, `*.parquet`)",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "9.1 Common measures",
+   "requirement": "Total complaints in the domain and period",
+   "where": "`queries.overview` -> `agg_overview`; Home page; notebook section 1",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "9.1 Common measures",
+   "requirement": "Complaints by month and year with month-on-month / year-on-year change",
+   "where": "`monthly_volume`, `yearly_volume` -> `agg_monthly`, `agg_yearly`; page Volume, channel, lag; notebook section 5 (CM1)",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "9.1 Common measures",
+   "requirement": "Complaints by issue and sub-issue",
+   "where": "`top_sub_issues` (Q1); Sub-issues page",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "9.1 Common measures",
+   "requirement": "Complaints by state",
+   "where": "`complaints_by_state` (Q4, counts and per 100,000); States page",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "9.1 Common measures",
+   "requirement": "Complaints by submission channel",
+   "where": "`complaints_by_channel`, `channel_trend` (CM2); page Volume, channel, lag; Explorer filter",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "9.1 Common measures",
+   "requirement": "Company response category distribution",
+   "where": "`response_categories` (Q6); Responses page",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "9.1 Common measures",
+   "requirement": "Percentage timely",
+   "where": "`timely_rate` (Q7); Responses page; Explorer tile",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "9.1 Common measures",
+   "requirement": "Processing lag from receipt to sending to the company",
+   "where": "`processing_lag`, `processing_lag_trend` (CM3); page Volume, channel, lag",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "9.1 Common measures",
+   "requirement": "Data completeness and freshness measures",
+   "where": "Data quality page (null rates, rows through layers); `last_updated()` caption",
+   "status": "Done",
+   "note": "Freshness is shown as dates (newest complaint, last load); see 8.5 timeliness."
+  },
+  {
+   "group": "Required",
+   "section": "9.1 Common measures",
+   "requirement": "At least one domain-specific comparison",
+   "where": "Q3 issue mix by type of debt; Q8 relief rate by issue",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "9 Analytical questions",
+   "requirement": "At least five analytical questions",
+   "where": "docs/questions.md Q1-Q8 (+ CM1-CM3)",
+   "status": "Done",
+   "note": "Eight questions."
+  },
+  {
+   "group": "Required",
+   "section": "9 Analytical questions",
+   "requirement": "Group 4 focus: sub-issue composition, regional variation, company response categories",
+   "where": "Q1-Q3 sub-issues, Q4-Q5 states, Q6-Q8 responses",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "9 Analytical questions",
+   "requirement": "Cautions with every result (incomplete months, lag is not resolution time, channel is not preference)",
+   "where": "docs/metrics.md R6 and M11-M15 cautions; notes on pages and in the notebook",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "10 Dashboard",
+   "requirement": "Overview page: data, update time, scope",
+   "where": "`dashboard/app.py` (Home): headline tiles, scope, `last_updated()`",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "10 Dashboard",
+   "requirement": "Filters: date range and at least three categorical dimensions",
+   "where": "`dashboard/pages/0_Explorer.py`: month from/to + state, issue, type of debt, submission channel",
+   "status": "Done",
+   "note": "Reads `agg_cube_monthly`; logic in `dashboard/explorer_logic.py`."
+  },
+  {
+   "group": "Required",
+   "section": "10 Dashboard",
+   "requirement": "Headline measures with precise definitions",
+   "where": "tiles with `help` text (Home, Explorer, Volume page); docs/metrics.md",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "10 Dashboard",
+   "requirement": "A time-series view",
+   "where": "Explorer, Volume page (monthly), Sub-issues (Q2), Responses (timely per month)",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "10 Dashboard",
+   "requirement": "An issue/product composition view",
+   "where": "Sub-issues page (Q1, Q3), Explorer",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "10 Dashboard",
+   "requirement": "A geographic or organisational comparison",
+   "where": "States page (per 100,000 residents, issue mix vs national)",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "10 Dashboard",
+   "requirement": "A response view",
+   "where": "Responses page (Q6-Q8), Explorer",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "10 Dashboard",
+   "requirement": "Clear titles, labels, units, legends, accessible colours",
+   "where": "`dashboard/common.py` (fixed palette, wrapped labels, legends)",
+   "status": "Done",
+   "note": "Diverging charts use blue/red, not red/green. No formal contrast test was run."
+  },
+  {
+   "group": "Required",
+   "section": "10 Dashboard",
+   "requirement": "A visible data-quality or freshness indicator",
+   "where": "`last_updated()` caption on every page; Data quality page",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "10 Dashboard",
+   "requirement": "A limitations section",
+   "where": "`LIMITATIONS_NOTE` on every chart section; limitations on Home and Explorer",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "10 Dashboard",
+   "requirement": "Graceful handling of empty filters, missing values and database unavailability",
+   "where": "`common.load` (friendly stop), `explorer_logic`, \"Not recorded\" group",
+   "status": "Done",
+   "note": "Tested in `tests/test_dashboard_pages.py` and `tests/test_dashboard_logic.py`."
+  },
+  {
+   "group": "Required",
+   "section": "10 Dashboard",
+   "requirement": "No display of raw records",
+   "where": "pages read only aggregates and run metadata",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "11 Deliverables",
+   "requirement": "Repository",
+   "where": "git repository (feature branches merged into `main`)",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "11 Deliverables",
+   "requirement": "README and runbook",
+   "where": "`README.md`, folder READMEs",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "11 Deliverables",
+   "requirement": "Technical report (4,000-5,000 words)",
+   "where": "-",
+   "status": "Document still to write",
+   "note": "Not written yet. The material is ready in `docs/` and the notebook."
+  },
+  {
+   "group": "Required",
+   "section": "11 Deliverables",
+   "requirement": "Data artefacts: schema and data dictionary",
+   "where": "`processing/schema.py`, `docs/data_dictionary.md`",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "11 Deliverables",
+   "requirement": "Data artefacts: manifests",
+   "where": "`manifest.json` in MinIO; MongoDB `raw_manifest`; Data quality page",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "11 Deliverables",
+   "requirement": "Data artefacts: quality reports",
+   "where": "MinIO `quality/`, MongoDB `quality_reports`",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "11 Deliverables",
+   "requirement": "Data artefacts: sample curated output",
+   "where": "`make process-sample` -> `data/local_run/` (not committed)",
+   "status": "Done differently",
+   "note": "Created on demand from the 5,000-row sample; not committed because `data/` and `*.parquet` are git-ignored. The curated columns are listed in docs/data_dictionary.md."
+  },
+  {
+   "group": "Required",
+   "section": "11 Deliverables",
+   "requirement": "Data artefacts: query examples",
+   "where": "`database/queries.py`; README \"Where each question is answered\"; docs/performance.md",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "11 Deliverables",
+   "requirement": "Dashboard with at least four analytical views",
+   "where": "7 pages: Explorer, Sub-issues, States, Responses, Data quality, Volume/channel/lag, Project scope",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "11 Deliverables",
+   "requirement": "Demonstration (15 min + 5) with one controlled rerun",
+   "where": "`docs/demo_script.md`, `docs/demo.html`, `docs/presentation_script.docx`",
+   "status": "Done differently",
+   "note": "Prepared, not given yet: demo script, slides and a spoken script. The talk is planned for 10 minutes, shorter than the 15 + 5 minutes in the brief. The controlled rerun is `make pipeline`: the file is unchanged, so the heavy steps are skipped."
+  },
+  {
+   "group": "Required",
+   "section": "11 Deliverables",
+   "requirement": "Individual contribution log",
+   "where": "`docs/contribution_log_*.md`",
+   "status": "Done",
+   "note": "A table of tasks per person."
+  },
+  {
+   "group": "Required",
+   "section": "11 Deliverables",
+   "requirement": "Individual reflection (500-750 words each)",
+   "where": "-",
+   "status": "Document still to write",
+   "note": "Not written yet; the contribution logs are task tables, not reflections."
+  },
+  {
+   "group": "Required",
+   "section": "11 Deliverables",
+   "requirement": "Team roles covered",
+   "where": "`README.md` \"Team roles\"",
+   "status": "Done differently",
+   "note": "A two-person team covers all five roles: one person acquisition + data engineering, the other database + analytics + visualisation; integration, testing and the demo are shared."
+  },
+  {
+   "group": "Required",
+   "section": "14 Testing",
+   "requirement": "Collector tests: known date window, pagination, HTTP failure, timeout, empty response, repeated request",
+   "where": "`tests/test_ingestion_api.py`, `tests/test_ingestion_historical.py`",
+   "status": "Done",
+   "note": "Retries (503, connection error, 429), 403, empty day, overlap, idempotent rerun. Timeout is covered by the same code path as a network error; no test raises `requests.Timeout` itself."
+  },
+  {
+   "group": "Required",
+   "section": "14 Testing",
+   "requirement": "Transformation tests: date parsing, null handling, column normalisation, domain filter, duplicate IDs",
+   "where": "`tests/test_processing_transform.py`",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "14 Testing",
+   "requirement": "Quality tests: required fields, allowed values, uniqueness, count reconciliation",
+   "where": "`tests/test_processing_transform.py` (validate rules, quality report, cube reconciliation), `tests/test_end_to_end.py`",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Required",
+   "section": "14 Testing",
+   "requirement": "Quality test: freshness threshold",
+   "where": "-",
+   "status": "Not done",
+   "note": "There is no freshness threshold in the code, so there is no test for it."
+  },
+  {
+   "group": "Required",
+   "section": "14 Testing",
+   "requirement": "Database tests: upsert safety, unique identifier, aggregate correctness",
+   "where": "`tests/test_database_load.py`, `tests/test_database_indexes.py`, `tests/test_database_*.py`",
+   "status": "Done",
+   "note": "Uniqueness is shown by loading twice with the same count; no test inserts a duplicate `_id` on purpose."
+  },
+  {
+   "group": "Required",
+   "section": "14 Testing",
+   "requirement": "Database test: representative query latency",
+   "where": "docs/performance.md, `database/index_evidence.py`",
+   "status": "Done differently",
+   "note": "Latency is measured and written down (explain, with and without index), not checked by an automated test."
+  },
+  {
+   "group": "Required",
+   "section": "14 Testing",
+   "requirement": "Dashboard tests: empty selection, invalid date range, missing category, database unavailable",
+   "where": "`tests/test_dashboard_logic.py`, `tests/test_dashboard_pages.py` (Streamlit AppTest)",
+   "status": "Done",
+   "note": "51 tests in the dashboard container."
+  },
+  {
+   "group": "Required",
+   "section": "14 Testing",
+   "requirement": "Dashboard tests run inside the dashboard image",
+   "where": "`requirements-dashboard.txt` (pytest), `docker-compose.yml` (mounts `./tests`), `make test-dashboard`",
+   "status": "Done differently",
+   "note": "The rebuild of the dashboard image failed on the slow network, so pytest was installed by hand in the running container. The next successful `docker compose build dashboard` includes it."
+  },
+  {
+   "group": "Required",
+   "section": "14 Testing",
+   "requirement": "Dashboard test: mobile-width check",
+   "where": "docs/test_evidence.md section 4",
+   "status": "Done differently",
+   "note": "Manual check: every page captured at 400 px and 1440 px with headless Edge and looked at; not an automated test."
+  },
+  {
+   "group": "Required",
+   "section": "14 Testing",
+   "requirement": "End-to-end test on a small sample with reconciled counts",
+   "where": "`tests/test_end_to_end.py` (`test_local_spark_job`, `test_minio_pipeline`)",
+   "status": "Done",
+   "note": "Raw -> curated -> quality report -> cube, counts compared; the MongoDB load of the sample is tested in `test_database_load.py`."
+  },
+  {
+   "group": "Required",
+   "section": "14 Testing",
+   "requirement": "At least one test that intentionally failed to show the quality gate works",
+   "where": "`test_end_to_end.py::test_quality_gate_stops_bad_data`; docs/test_evidence.md section 2",
+   "status": "Done",
+   "note": "10 % bad rows -> exit code 4; the output of the test failing with the gate switched off is recorded."
+  },
+  {
+   "group": "Required",
+   "section": "14 Testing",
+   "requirement": "Short record of defects found and corrected",
+   "where": "docs/test_evidence.md section 3 (13 defects)",
+   "status": "Done",
+   "note": ""
+  },
+  {
+   "group": "Optional",
+   "section": "9.3 Enrichment",
+   "requirement": "Enrich with one public source (state population)",
+   "where": "`database/reference/state_population.json`; `queries.complaints_by_state` (M6)",
+   "status": "Done",
+   "note": "Source: U.S. Census Bureau, 2020 Census, apportionment Table 2 (resident population on 1 April 2020); the URL is in the file. Join key: the 2-letter `state` code. Purpose: complaints per 100,000 residents (Q4), so large states are not simply first; 50 states + DC only. Usage basis: U.S. Census Bureau tables are U.S. government works, free to reuse (public domain); the repository did not write this down before this table."
+  },
+  {
+   "group": "Extra",
+   "section": "Collection",
+   "requirement": "Three acquisition routes in order: API, official bulk file URL, local inbox file",
+   "where": "`ingestion/scheduler.py`, `historical_load.py` (`CFPB_LOCAL_ZIP`)",
+   "status": "Extra",
+   "note": "Keeps the daily run working while the API is blocked."
+  },
+  {
+   "group": "Extra",
+   "section": "Collection",
+   "requirement": "Conditional download: HEAD / If-None-Match / If-Modified-Since; unchanged file is not downloaded",
+   "where": "`historical_load.remote_validators`, `download_zip`",
+   "status": "Extra",
+   "note": "Tests `test_head_*`, `test_get_304_not_modified_is_unchanged`."
+  },
+  {
+   "group": "Extra",
+   "section": "Collection",
+   "requirement": "Download resumes after a dropped connection (HTTP Range) and retries an incomplete file",
+   "where": "`historical_load.download_zip`",
+   "status": "Extra",
+   "note": "Tests `test_download_resumes_after_dropped_connection`, `test_download_retries_on_incomplete_file_and_gives_up`."
+  },
+  {
+   "group": "Extra",
+   "section": "Collection",
+   "requirement": "A second file on the same day gets its own name",
+   "where": "`complaints-<sha8>.csv.zip`",
+   "status": "Extra",
+   "note": "Test `test_second_file_on_the_same_day_gets_its_own_name`."
+  },
+  {
+   "group": "Extra",
+   "section": "Raw layer",
+   "requirement": "Snapshot retention: keep the newest 2 snapshots (with their companions)",
+   "where": "`historical_load.apply_retention` (`RAW_SNAPSHOT_KEEP`)",
+   "status": "Extra",
+   "note": "Tests `test_retention_*`."
+  },
+  {
+   "group": "Extra",
+   "section": "Raw layer",
+   "requirement": "Backfill command for the manifest and extracted copy of an existing snapshot",
+   "where": "`python -m ingestion.historical_load --backfill-manifest`",
+   "status": "Extra",
+   "note": "Used on 2026-12-03 for the 2026-11-28 snapshot."
+  },
+  {
+   "group": "Extra",
+   "section": "Operations",
+   "requirement": "Daily scheduler service with heartbeat health check",
+   "where": "`scheduler` service, `PIPELINE_RUN_AT` (02:00 UTC)",
+   "status": "Extra",
+   "note": ""
+  },
+  {
+   "group": "Extra",
+   "section": "Operations",
+   "requirement": "Quality-gate exit code 4 (and 3 = blocked) read by the scheduler",
+   "where": "`spark_job.EXIT_QUALITY_GATE`, `scheduler.py`",
+   "status": "Extra",
+   "note": "Test `test_exit_codes_3_and_4_mean_something_only_for_their_steps`."
+  },
+  {
+   "group": "Extra",
+   "section": "Operations",
+   "requirement": "Pending flag: after a failed day the next run catches up even if the file is unchanged",
+   "where": "`state/pipeline_pending.json` (`scheduler.py`)",
+   "status": "Extra",
+   "note": "Tests `test_failed_process_keeps_pending_*`."
+  },
+  {
+   "group": "Extra",
+   "section": "Operations",
+   "requirement": "Unchanged file -> the heavy steps (Spark, load, aggregates) are skipped",
+   "where": "`scheduler.py`",
+   "status": "Extra",
+   "note": "Test `test_unchanged_snapshot_skips_heavy_steps`."
+  },
+  {
+   "group": "Extra",
+   "section": "Operations",
+   "requirement": "Health checks on every service",
+   "where": "`docker-compose.yml`, `dashboard/Dockerfile` (minio, mongodb, pipeline, scheduler, dashboard)",
+   "status": "Extra",
+   "note": ""
+  },
+  {
+   "group": "Extra",
+   "section": "Processing",
+   "requirement": "Failed quality gate leaves the previous curated layer and cube untouched",
+   "where": "`spark_job.py` (writes only after the gate passes)",
+   "status": "Extra",
+   "note": ""
+  },
+  {
+   "group": "Extra",
+   "section": "Processing",
+   "requirement": "Cube reconciliation: the Spark cube must add up to the curated row count",
+   "where": "`quality.cube_summary`, check `cube_reconciled`",
+   "status": "Extra",
+   "note": "Test `test_quality_gate_fails_when_cube_does_not_reconcile`."
+  },
+  {
+   "group": "Extra",
+   "section": "Processing",
+   "requirement": "Sample runs can never overwrite the real curated layer",
+   "where": "`spark_job --sample` needs `--output-base`",
+   "status": "Extra",
+   "note": "Test `test_sample_run_refuses_the_real_bucket`."
+  },
+  {
+   "group": "Extra",
+   "section": "Serving",
+   "requirement": "Loader sync deletes complaints the CFPB removed, with a 1 % safety limit",
+   "where": "`load_mongo.py` (`DEFAULT_MAX_DELETE_SHARE = 0.01`)",
+   "status": "Extra",
+   "note": "Tests `test_sync_removes_complaints_missing_from_curated`, `test_sync_safety_limit_blocks_large_delete`."
+  },
+  {
+   "group": "Extra",
+   "section": "Serving",
+   "requirement": "MongoDB schema validator ($jsonSchema) on `complaints`",
+   "where": "`load_mongo.py`",
+   "status": "Extra",
+   "note": "Tests `test_validator_*`."
+  },
+  {
+   "group": "Extra",
+   "section": "Serving",
+   "requirement": "Atomic swap of aggregate collections (readers never see a half-built collection)",
+   "where": "`aggregates._swap_collection` (`<name>__tmp` renamed over)",
+   "status": "Extra",
+   "note": "Test `test_failed_cube_read_keeps_the_previous_collection`."
+  },
+  {
+   "group": "Extra",
+   "section": "Serving",
+   "requirement": "Load history in `load_runs` (inserted, matched, rejected, deleted, duration)",
+   "where": "`load_mongo.py`; Data quality page",
+   "status": "Extra",
+   "note": ""
+  },
+  {
+   "group": "Extra",
+   "section": "Analysis",
+   "requirement": "Eight questions instead of five, plus the three common measures",
+   "where": "docs/questions.md",
+   "status": "Extra",
+   "note": ""
+  },
+  {
+   "group": "Extra",
+   "section": "Analysis",
+   "requirement": "Written metric rules R1-R6 (window, empty values, small groups, limitations note)",
+   "where": "docs/metrics.md",
+   "status": "Extra",
+   "note": ""
+  },
+  {
+   "group": "Extra",
+   "section": "Analysis",
+   "requirement": "Small-group rule: no shares for groups under 100 complaints",
+   "where": "`MIN_GROUP_SIZE` (R5) in queries and pages",
+   "status": "Extra",
+   "note": ""
+  },
+  {
+   "group": "Extra",
+   "section": "Analysis",
+   "requirement": "Notebook findings written from the data and cross-checked with the dashboard collections and the Spark cube",
+   "where": "`analytics/analysis.ipynb` (sections 5 and 6)",
+   "status": "Extra",
+   "note": ""
+  },
+  {
+   "group": "Extra",
+   "section": "Dashboard",
+   "requirement": "CSV download of the tables",
+   "where": "`dashboard/common.py::download`",
+   "status": "Extra",
+   "note": ""
+  },
+  {
+   "group": "Extra",
+   "section": "Dashboard",
+   "requirement": "State scope on the Responses page and one-state comparison on the States page",
+   "where": "`3_Responses.py`, `2_States.py`",
+   "status": "Extra",
+   "note": ""
+  },
+  {
+   "group": "Extra",
+   "section": "Dashboard",
+   "requirement": "Data quality page with raw files, rows through the layers and run history",
+   "where": "`dashboard/pages/4_Data_quality.py`",
+   "status": "Extra",
+   "note": ""
+  },
+  {
+   "group": "Extra",
+   "section": "Dashboard",
+   "requirement": "Project scope page: what the brief required and what we added",
+   "where": "`dashboard/pages/6_Project_scope.py`",
+   "status": "Extra",
+   "note": ""
+  },
+  {
+   "group": "Extra",
+   "section": "Documentation",
+   "requirement": "Study guide (self-contained HTML)",
+   "where": "`docs/project_guide.html`",
+   "status": "Extra",
+   "note": ""
+  },
+  {
+   "group": "Extra",
+   "section": "Documentation",
+   "requirement": "Interactive demo page",
+   "where": "`docs/demo.html`",
+   "status": "Extra",
+   "note": ""
+  },
+  {
+   "group": "Extra",
+   "section": "Documentation",
+   "requirement": "Presentation script (Word)",
+   "where": "`docs/presentation_script.docx`",
+   "status": "Extra",
+   "note": ""
+  },
+  {
+   "group": "Extra",
+   "section": "Documentation",
+   "requirement": "Test evidence document",
+   "where": "`docs/test_evidence.md`",
+   "status": "Extra",
+   "note": ""
+  },
+  {
+   "group": "Extra",
+   "section": "Documentation",
+   "requirement": "Performance and index evidence",
+   "where": "`docs/performance.md`, `database/index_evidence.py`",
+   "status": "Extra",
+   "note": ""
+  },
+  {
+   "group": "Extra",
+   "section": "Documentation",
+   "requirement": "Synthetic sample generator for when the real download is blocked",
+   "where": "`ingestion/make_synthetic_sample.py`",
+   "status": "Extra",
+   "note": ""
+  }
+ ]
+}
