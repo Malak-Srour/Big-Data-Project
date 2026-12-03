@@ -44,9 +44,26 @@ makes the job fail with a clear error instead of shifting columns silently.
 | `_source` | `_meta.source` | `historical` (bulk file), `api` (API page) or `sample` (dev sample load) |
 | `_run_id` | `_meta.spark_run_id` | Run that produced the raw input (snapshot run id or API run id) |
 | `_ingested_at` | `_meta.ingested_at` | When the raw input was ingested; used by the dedupe (latest wins) |
+| `year_month` | `year_month` | Derived by Spark: `"YYYY-MM"` of `date_received` (monthly charts, the monthly cube) |
+| `processing_lag_days` | `processing_lag_days` | Derived by Spark: whole days from `date_received` to `date_sent_to_company` (`datediff`). This is the **CFPB routing lag** (how long until the complaint was sent to the company), **not** the time the company took to resolve it. Null when the sent date is missing; never negative (rows sent before they were received are quarantined) |
 | `year`, `month` | not stored | Parquet partition folders `year=YYYY/month=M/` |
 | – | `_id` | = `complaint_id` (stored as a 64-bit integer) |
 | – | `_meta.load_run_id`, `_meta.loaded_at` | The MongoDB load that last wrote the complaint (collection `load_runs`). After a complete curated load, complaints with an older `load_run_id` are no longer in the curated layer and are deleted (sync, `database/README.md`) |
+
+### Monthly cube (`cfpb/aggregates/monthly_cube/`)
+
+Written by the Spark job after the quality gate passed (`processing/transform.py::monthly_cube`),
+one Parquet file, replaced as a whole on every run. One row per combination of the
+dimensions `year_month`, `state`, `issue`, `sub_product`, `submitted_via` (a null value is
+its own group). All measures add up, so any filter can sum them again:
+
+| Column | Meaning |
+|---|---|
+| `complaints` | Curated complaints in the group (the sum over the cube = curated rows, checked in the quality report) |
+| `timely_yes`, `timely_known` | `timely = true`; `timely` not null (M10 numerator / denominator) |
+| `resp_explanation`, `resp_non_monetary_relief`, `resp_monetary_relief`, `resp_untimely`, `resp_in_progress` | Complaints per `company_response` category |
+| `resp_other`, `resp_none` | Any other response value (older categories); no response (null). The `resp_*` columns of a row add up to `complaints` |
+| `lag_sum`, `lag_n` | Sum and count of `processing_lag_days` (nulls left out): mean lag = `lag_sum / lag_n` |
 
 Dates are stored in MongoDB as datetimes at midnight UTC (MongoDB has no plain date type).
 Reference data for M6: `database/reference/state_population.json` (US Census 2020 resident

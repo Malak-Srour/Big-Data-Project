@@ -6,9 +6,9 @@ and route bad rows to **quarantine** with a data-quality report.
 | File | Status | What it does |
 |---|---|---|
 | `schema.py` | ✅ working | Explicit schemas: the 15 CFPB CSV columns (`RAW_SCHEMA`, header names checked), the API page layout, the curated contract (`CURATED_SCHEMA`), CSV-header → snake_case names, valid state codes |
-| `transform.py` | ✅ working | Pure DataFrame functions: read CSV / API pages into common columns, lineage, product filter, standardise (trim, "" → null, Yes/No → bool, tags → list), validation rules, dedupe on `complaint_id`, curated columns + `year`/`month` |
-| `quality.py` | ✅ working | Builds the data-quality report (rows in / quarantined / curated, reasons, duplicates, null rate per column) and the 5% quality-gate limit |
-| `spark_job.py` | ✅ working | The job: newest raw snapshot + all API pages → `curated/complaints/` (Parquet), `quarantine/run_id=<id>/`, `quality/run_id=<id>.json`, run log. Fails the quality gate above 5% quarantined (curated left unchanged, exit 4) |
+| `transform.py` | ✅ working | Pure DataFrame functions: read CSV / API pages into common columns, lineage, product filter, standardise (trim, "" → null, Yes/No → bool, tags → list), validation rules, dedupe on `complaint_id`, curated columns + derived `year_month` / `processing_lag_days` + `year`/`month` partitions, the monthly cube (`monthly_cube`) |
+| `quality.py` | ✅ working | Builds the data-quality report (rows in / quarantined / curated, reasons, duplicates, null rate per column, processing-lag summary, cube row count and reconciliation) and the 5% quality-gate limit |
+| `spark_job.py` | ✅ working | The job: newest raw snapshot + all API pages → `curated/complaints/` (Parquet), `aggregates/monthly_cube/` (Parquet), `quarantine/run_id=<id>/`, `quality/run_id=<id>.json`, run log. Fails the quality gate above 5% quarantined or when the cube does not add up (curated and cube left unchanged, exit 4) |
 
 ```bash
 make process          # = docker compose exec -T pipeline python -m processing.spark_job
@@ -35,6 +35,15 @@ How it works:
   right after, and listed in the output. A failed delete is only logged.
 - **Dedupe** on `complaint_id`: the most recently ingested version wins, API before
   historical on ties.
+- **Derived fields:** `year_month` (`"YYYY-MM"` of `date_received`) and
+  `processing_lag_days` = days from `date_received` to `date_sent_to_company`: the CFPB
+  **routing** lag, not the company's resolution time (null without a sent date).
+- **Monthly cube:** after the gate passed, Spark sums the curated rows per `year_month`,
+  `state`, `issue`, `sub_product`, `submitted_via` (complaints, timely, one count per
+  response category, lag sum/count) and writes one Parquet file to
+  `<output-base>/aggregates/monthly_cube/` (a sample run with `--output-base` writes it
+  there, not to MinIO). `database/aggregates.py` loads it into MongoDB `agg_cube_monthly`.
+  The quality report checks that its `complaints` add up to the curated rows.
 - **Validation rules** (reason codes): `malformed_row`, `missing_complaint_id`,
   `missing_date_received`, `sent_before_received`, `unknown_state`.
 - Real runs (laptop, local mode): 2026-11-22: 1,243,359 Debt collection rows → 1,241,453
@@ -43,5 +52,5 @@ How it works:
 
 Spark runs in **local mode** inside the `pipeline` container (Java 17 + PySpark 3.5.9,
 `SPARK_DRIVER_MEMORY`, default 2g). No cluster, no streaming.
-Known limitation: `curated/` is overwritten in place (not an atomic swap), so a crash during
+Known limitation: `curated/` and `aggregates/monthly_cube/` are overwritten in place (not an atomic swap), so a crash during
 the final write can leave it incomplete until the next good run.
