@@ -154,6 +154,7 @@ if require(by_issue, "response-by-issue aggregates"):
         shown.assign(relief="Monetary relief", share_pct=shown["monetary_relief_pct"]),
     ])
     relief[LABEL_FIELD] = relief["issue"].map(wrap_label)  # long names on several lines
+    lines_per_label = int(relief[LABEL_FIELD].str.count(r"\|").max() + 1) if len(relief) else 1
     order = [wrap_label(i) for i in shown.sort_values("relief_pct", ascending=False)["issue"]]
     kinds = ["Non-monetary relief", "Monetary relief"]
     chart = (
@@ -174,7 +175,8 @@ if require(by_issue, "response-by-issue aggregates"):
                      alt.Tooltip("final_responses", title="Final responses", format=",")],
         )
         .transform_calculate(relief_rank="datum.relief == 'Non-monetary relief' ? 0 : 1")
-        .properties(height=max(200, 44 * len(shown) + 80))  # + room for legend and axis
+        # each bar is tall enough for its wrapped label; + room for legend and axis
+        .properties(height=max(200, max(44, 16 * lines_per_label + 14) * len(shown) + 80))
     )
     show(chart)
     st.caption(f"Relief rate per issue, complaints received {window} (denominator: final "
