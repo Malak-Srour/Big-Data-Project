@@ -625,8 +625,12 @@ def channel_trend(db, start=None, end=None) -> list[dict]:
     start, end = _window_bounds(db, start, end)
     pipeline = [{"$match": {"date_received": {"$gte": start, "$lt": end}}},
                 {"$group": {"_id": {"year": YEAR, "channel": "$submitted_via"}, "count": {"$sum": 1}}}]
-    counts: dict[tuple[int, str | None], int] = {
-        (d["_id"]["year"], d["_id"].get("channel")): d["count"] for d in db[COMPLAINTS].aggregate(pipeline)}
+    counts: dict[tuple[int, str | None], int] = {}
+    for d in db[COMPLAINTS].aggregate(pipeline):
+        # A missing field is left out of _id and an explicit null is kept: two groups
+        # for MongoDB, one "no channel" for us, hence the sum.
+        key = (d["_id"]["year"], d["_id"].get("channel"))
+        counts[key] = counts.get(key, 0) + d["count"]
     complete = {year: full for year, (_, full) in _year_coverage(start, end).items()}
     channels = sorted({c for _, c in counts if c is not None})
     rows = []
