@@ -19,6 +19,9 @@ Inputs
 
 Outputs (base = s3a://cfpb by default)
   * curated/complaints/year=YYYY/month=M/   Parquet: the contract in docs/work_plan_*.md §4.1
+  * aggregates/monthly_cube/                Parquet: complaints summed per month, state, issue,
+                                            type of debt and channel (transform.monthly_cube),
+                                            read by database/aggregates.py (builder "cube")
   * quarantine/run_id=<id>/                 rejected rows + `reason`
   * quality/run_id=<id>.json                data-quality report (processing/quality.py)
   * state/run_logs/spark_job/<id>.json      run log (MinIO runs only)
@@ -27,8 +30,11 @@ Design choices
   * Full recompute from the raw layer on every run: curated is always exactly
     "raw + rules", so re-running gives the same result (idempotent), and
     duplicates between the historical file and overlapping API pages are removed.
-  * Quality gate: if more than 5 % of Debt collection rows are quarantined, the
-    curated layer is NOT overwritten (the previous good version stays) and the run fails.
+  * Quality gate: if more than 5 % of Debt collection rows are quarantined (or the
+    cube does not add up to the curated rows), neither the curated layer nor the cube
+    is overwritten (the previous good version stays) and the run fails.
+  * `--output-base` moves every output, the cube included, so a sample run never
+    touches the real bucket.
 
 Exit codes:
     0  success
@@ -69,6 +75,7 @@ SAMPLE_CSV = Path(__file__).resolve().parents[1] / "tests" / "sample" / "sample.
 HISTORICAL_PREFIX = "raw/historical/"
 API_PREFIX = "raw/api/"
 CURATED_PATH = "curated/complaints"
+CUBE_PATH = transform.CUBE_PATH  # aggregates/monthly_cube
 EXIT_QUALITY_GATE = 4  # read by ingestion/scheduler.py
 
 
@@ -224,6 +231,30 @@ def write_text(base: str, rel_path: str, text: str, client=None) -> str:
     return f"{base}/{rel_path}"
 
 
+def write_cube(cube: DataFrame, output_base: str) -> str:
+    """Write the monthly cube as Parquet to <base>/aggregates/monthly_cube/ (replaced as a whole).
+
+    The cube is small (a few hundred thousand rows at most), so it is written as one
+    file: the database side can read it without Spark.
+    """
+    path = f"{output_base}/{CUBE_PATH}"
+    cube.coalesce(1).write.mode("overwrite").parquet(path)
+    return path
+
+
+def gate_message(report: dict) -> str:
+    """Why the quality gate failed, in one line."""
+    reasons = []
+    if not report["checks"].get("quarantine_share_ok", True):
+        reasons.append(f"{report['quarantine_share']:.1%} of rows quarantined "
+                       f"(limit {report['max_quarantine_share']:.0%})")
+    if not report["checks"].get("cube_reconciled", True):
+        cube = report["monthly_cube"]
+        reasons.append(f"monthly cube sums to {cube['complaints_sum']:,} complaints, "
+                       f"curated has {report['rows_curated']:,}")
+    return "; ".join(reasons) + "; curated layer and cube left unchanged. See the quality report."
+
+
 # --------------------------------------------------------------------------- the job
 def process(inputs: list[DataFrame], product: str = PRODUCT) -> tuple[DataFrame, DataFrame, DataFrame]:
     """Pure part of the job: returns (standardized product rows, quarantine, curated)."""
@@ -271,6 +302,7 @@ def run(
     rows, quarantine, curated = process(inputs)
     rows = rows.persist()
     quarantine, curated = quarantine.persist(), curated.persist()
+    cube = transform.monthly_cube(curated).persist()
 
     by_source = {r["_source"]: r["count"] for r in rows.groupBy("_source").count().collect()}
     rows_product = sum(by_source.values())
@@ -280,7 +312,7 @@ def run(
     report = quality.build_report(
         run_id=run_id, rows_read=by_source, rows_product=rows_product, quarantine=quarantine,
         rows_valid=rows_valid, curated=curated, rows_curated=rows_curated,
-        max_quarantine_share=max_quarantine_share,
+        max_quarantine_share=max_quarantine_share, cube=cube,
     )
     report["inputs"] = sources
 
@@ -289,17 +321,19 @@ def run(
     write_text(output_base, f"quality/run_id={run_id}.json", json.dumps(report, indent=2), client)
 
     if not report["passed"]:
-        raise QualityGateError(
-            f"{report['quarantine_share']:.1%} of rows quarantined (limit {max_quarantine_share:.0%}); "
-            "curated layer left unchanged. See the quality report."
-        )
+        for df in (rows, quarantine, curated, cube):
+            df.unpersist()
+        raise QualityGateError(gate_message(report))
 
+    # Written only after the gate passed: a failed run leaves both outputs unchanged.
     (curated.write.mode("overwrite").partitionBy(*PARTITION_COLUMNS)
      .parquet(f"{output_base}/{CURATED_PATH}"))
-    for df in (rows, quarantine, curated):
+    write_cube(cube, output_base)
+    for df in (rows, quarantine, curated, cube):
         df.unpersist()
     print(f"[spark_job] curated={rows_curated:,} quarantined={report['rows_quarantined']:,} "
           f"duplicates_removed={report['duplicates_removed']:,} -> {output_base}/{CURATED_PATH}")
+    print(f"[spark_job] monthly cube: {report['monthly_cube']['rows']:,} rows -> {output_base}/{CUBE_PATH}")
     return report
 
 
@@ -336,6 +370,7 @@ def main(argv: list[str] | None = None) -> int:
                              args.max_quarantine_share)
                 log.details.update({k: report[k] for k in (
                     "rows_product", "rows_quarantined", "rows_curated", "duplicates_removed", "passed")})
+                log.details["cube_rows"] = report["monthly_cube"]["rows"]
         else:
             from ingestion.common.state import new_run_id
 
