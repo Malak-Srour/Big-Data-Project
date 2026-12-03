@@ -22,9 +22,12 @@ Collections (the agg_* documents also have `window_start`, `window_end`, `built_
     -  agg_overview              one document of headline numbers (queries.overview)
        quality_reports           copy of the Spark data-quality reports in MinIO
                                  (cfpb/quality/run_id=<id>.json), _id = run_id
-       raw_manifest              one document per object under MinIO raw/ (name, size,
+       raw_manifest              one document per object under MinIO raw/ (name, kind, size,
                                  last modified, stored metadata such as sha256 / source /
-                                 run_id / source-etag), _id = object name
+                                 run_id / source-etag), _id = object name; a snapshot ZIP's
+                                 row also has the values of its manifest.json (row counts,
+                                 CSV size + SHA-256), its .csv.gz / manifest.json rows have
+                                 their own kind and point to it (`snapshot`)
 
 Every collection except quality_reports is written to a temporary collection first
 and then renamed over the old one, so readers never see a half-built collection.
@@ -172,19 +175,54 @@ def build_quality_reports(db, window, built_at) -> dict:
     return {"quality_reports": copied}
 
 
+# Fields of a snapshot's manifest.json copied onto the snapshot's own row.
+MANIFEST_FIELDS = ("rows_total", "rows_product", "rows_malformed", "max_date_received",
+                   "downloaded_at", "source_used", "source_url", "created_by")
+
+
+def _manifest_fields(manifest: dict, manifest_name: str) -> dict:
+    """The manifest.json values shown on the snapshot ZIP's row (flat, ready for a table)."""
+    csv_info = manifest.get("csv") or {}
+    return {
+        **{f: manifest.get(f) for f in MANIFEST_FIELDS},
+        "csv_size_bytes": csv_info.get("size_bytes"),
+        "csv_sha256": csv_info.get("sha256"),
+        "csv_gz_size_bytes": csv_info.get("gzip_size_bytes"),
+        "manifest_object": manifest_name,
+    }
+
+
 def raw_manifest_rows(client) -> list[dict]:
     """One row per object under MinIO `raw/` (the `.keep` placeholders are ignored).
 
-    Each row: object name, `kind` (historical / api / ...: the folder after raw/),
-    size_bytes, last_modified, and every piece of user metadata stored with the
-    object at upload time (e.g. sha256, source, run_id, source-etag), with "-" in
-    the key replaced by "_" (source-etag -> source_etag). API pages carry no metadata.
+    Each row: object name, `kind`, size_bytes, last_modified, and every piece of
+    user metadata stored with the object at upload time (e.g. sha256, source,
+    run_id, source-etag), with "-" in the key replaced by "_" (source-etag ->
+    source_etag). API pages carry no metadata.
+
+    `kind` is the folder after raw/ (historical, api, ...), except for the two
+    companions stored next to each snapshot ZIP (ingestion.historical_load.companion_names):
+        historical_extracted   the extracted CSV, gzip-compressed (complaints*.csv.gz)
+        historical_manifest    the snapshot's manifest.json
+    Companions carry `snapshot` = the ZIP they belong to, and the ZIP's own row gets
+    the manifest values (row counts, CSV size and SHA-256, download time, route, ...),
+    so the snapshot reads as one line with its numbers, not as three snapshots.
     """
-    rows = []
-    for obj in client.list_objects(minio_client.bucket_name(), prefix=RAW_PREFIX, recursive=True):
+    from ingestion.historical_load import companion_names
+
+    objects = [obj for obj in client.list_objects(minio_client.bucket_name(), prefix=RAW_PREFIX, recursive=True)
+               if obj.object_name.rsplit("/", 1)[-1] != ".keep"]
+    names = {obj.object_name for obj in objects}
+    companions = {}  # companion object -> (kind, snapshot ZIP)
+    for name in names:
+        if name.startswith(f"{RAW_PREFIX}historical/") and name.endswith(".zip"):
+            parts = companion_names(name)
+            companions[parts["csv_gz"]] = ("historical_extracted", name)
+            companions[parts["manifest"]] = ("historical_manifest", name)
+
+    rows, by_name = [], {}
+    for obj in objects:
         name = obj.object_name
-        if name.rsplit("/", 1)[-1] == ".keep":
-            continue
         folder = name[len(RAW_PREFIX):].split("/", 1)
         row = {
             "_id": name,
@@ -193,9 +231,21 @@ def raw_manifest_rows(client) -> list[dict]:
             "size_bytes": int(obj.size),
             "last_modified": obj.last_modified,
         }
+        if name in companions:
+            row["kind"], row["snapshot"] = companions[name]
         meta = minio_client.object_metadata(client, name)
         row.update({key.replace("-", "_"): value for key, value in sorted(meta.items())})
         rows.append(row)
+        by_name[name] = row
+
+    for name, (kind, snapshot) in companions.items():
+        if kind != "historical_manifest" or name not in by_name:
+            continue  # snapshots stored before manifests existed have none
+        try:
+            manifest = json.loads(minio_client.download_bytes(client, name))
+            by_name[snapshot].update(_manifest_fields(manifest, name))
+        except ValueError as exc:  # a broken manifest must not stop the builder
+            by_name[snapshot]["manifest_error"] = f"{type(exc).__name__}: {exc}"
     return rows
 
 

@@ -472,3 +472,32 @@ def test_download_stats_count_retries_and_resumes(tmp_path):
     historical_load.download_zip(URL, tmp_path / "out.zip", session=session, sleep=no_sleep, http=http)
     assert http["get_statuses"] == [200, "ConnectionError", 206] and http["get_status"] == 206
     assert (http["attempts"], http["retries"], http["resumed_from_bytes"]) == (2, 1, [cut])
+
+
+def test_raw_manifest_rows_show_one_snapshot_with_its_manifest(client, sample_zip, monkeypatch):
+    """database.aggregates.raw_manifest_rows (the dashboard's raw-file list) on a real load.
+
+    Needs no MongoDB: only the rows are built here; the MongoDB swap is tested in
+    tests/test_database_sub_issues.py.
+    """
+    import io
+
+    from database import aggregates
+
+    monkeypatch.setattr(historical_load, "KEEP_SNAPSHOTS", 5)
+    details = historical_load.run(str(sample_zip), client=client)
+    old = "raw/historical/ingest_date=2026-01-01/complaints.csv.zip"   # stored before manifests existed
+    client.put_object("cfpb", old, io.BytesIO(b"zip"), 3, metadata={"sha256": "a" * 64})
+    rows = {r["object"]: r for r in aggregates.raw_manifest_rows(client)}
+
+    snapshot = rows[details["object"]]
+    assert snapshot["kind"] == "historical"
+    assert (snapshot["rows_total"], snapshot["rows_product"], snapshot["rows_malformed"]) == (201, 200, 0)
+    assert snapshot["csv_sha256"] == details["csv_sha256"] and snapshot["source_used"] == "local_path"
+    assert snapshot["manifest_object"] == details["manifest_object"]
+    assert rows[details["csv_gz_object"]]["kind"] == "historical_extracted"
+    assert rows[details["manifest_object"]]["kind"] == "historical_manifest"
+    assert rows[details["csv_gz_object"]]["snapshot"] == details["object"]
+    snapshots = sorted(r["object"] for r in rows.values() if r["kind"] == "historical")
+    assert snapshots == sorted([old, details["object"]])                   # companions are not snapshots
+    assert "rows_total" not in rows[old]                                   # no manifest: plain row
