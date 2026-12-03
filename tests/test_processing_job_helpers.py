@@ -98,3 +98,34 @@ def test_quality_gate_exit_code_is_not_the_blocked_code():
     from ingestion import scheduler
 
     assert spark_job.EXIT_QUALITY_GATE == scheduler.EXIT_QUALITY_GATE != scheduler.EXIT_BLOCKED
+
+
+def test_gate_message_names_every_failed_check():
+    report = {"checks": {"quarantine_share_ok": False, "cube_reconciled": False},
+              "quarantine_share": 0.2, "max_quarantine_share": 0.05, "rows_curated": 10,
+              "monthly_cube": {"complaints_sum": 9}}
+    message = spark_job.gate_message(report)
+    assert "20.0% of rows quarantined (limit 5%)" in message
+    assert "monthly cube sums to 9 complaints, curated has 10" in message
+
+
+def test_cube_is_written_under_the_output_base():
+    assert spark_job.CUBE_PATH == "aggregates/monthly_cube"
+    written = []
+
+    class FakeWriter:
+        def __init__(self):
+            self.write = self
+
+        def coalesce(self, n):
+            return self
+
+        def mode(self, mode):
+            assert mode == "overwrite"
+            return self
+
+        def parquet(self, path):
+            written.append(path)
+
+    assert spark_job.write_cube(FakeWriter(), "data/local_run") == "data/local_run/aggregates/monthly_cube"
+    assert written == ["data/local_run/aggregates/monthly_cube"]

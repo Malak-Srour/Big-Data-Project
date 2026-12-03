@@ -166,3 +166,84 @@ def test_quality_report(spark):
     assert report["rows_curated"] == 2
     assert report["passed"] is True
     assert report["null_rate"]["company"] == 0.0
+
+
+# --------------------------------------------------------------------------- derived fields
+def test_to_curated_derives_year_month_and_lag(spark):
+    rows = [common_row(complaint_id=1, date_received=date(2025, 1, 30), date_sent_to_company=date(2025, 2, 4)),
+            common_row(complaint_id=2, date_received=date(2025, 3, 1), date_sent_to_company=date(2025, 3, 1)),
+            common_row(complaint_id=3, date_received=date(2024, 12, 5), date_sent_to_company=None)]
+    curated = transform.to_curated(transform.standardize(make_df(spark, rows)))
+    out = {r["complaint_id"]: r for r in curated.collect()}
+    assert (out[1]["year_month"], out[1]["processing_lag_days"]) == ("2025-01", 5)   # across a month end
+    assert (out[2]["year_month"], out[2]["processing_lag_days"]) == ("2025-03", 0)   # sent the same day
+    assert (out[3]["year_month"], out[3]["processing_lag_days"]) == ("2024-12", None)  # no sent date -> null
+    assert dict(curated.dtypes)["processing_lag_days"] == "int"
+    assert dict(curated.dtypes)["year_month"] == "string"
+
+
+def test_lag_is_never_negative_after_validation(spark):
+    rows = [common_row(complaint_id=1, date_sent_to_company=date(2025, 1, 1)),   # before received
+            common_row(complaint_id=2, date_sent_to_company=date(2025, 1, 12))]
+    valid, _ = transform.validate(transform.standardize(make_df(spark, rows)))
+    curated = transform.to_curated(valid)
+    assert [r["processing_lag_days"] for r in curated.collect()] == [2]
+    assert quality.lag_summary(curated)["negative"] == 0
+
+
+# --------------------------------------------------------------------------- monthly cube
+def _cube_rows(spark):
+    rows = [
+        common_row(complaint_id=1, company_response="Closed with monetary relief", timely="Yes",
+                   date_sent_to_company=date(2025, 1, 12)),
+        common_row(complaint_id=2, company_response="In progress", timely="No"),
+        common_row(complaint_id=3, company_response=None, timely=None, date_sent_to_company=None),
+        common_row(complaint_id=4, company_response="Closed", state=None),            # old category
+        common_row(complaint_id=5, date_received=date(2025, 2, 3), date_sent_to_company=date(2025, 2, 3)),
+    ]
+    return transform.to_curated(transform.standardize(make_df(spark, rows)))
+
+
+def test_monthly_cube_measures(spark):
+    curated = _cube_rows(spark)
+    cube = transform.monthly_cube(curated)
+    assert cube.columns[:5] == transform.CUBE_DIMENSIONS
+    rows = cube.collect()
+    jan_tx = next(r for r in rows if r["year_month"] == "2025-01" and r["state"] == "TX")
+    assert jan_tx["complaints"] == 3
+    assert (jan_tx["timely_yes"], jan_tx["timely_known"]) == (1, 2)
+    assert (jan_tx["resp_monetary_relief"], jan_tx["resp_in_progress"], jan_tx["resp_none"]) == (1, 1, 1)
+    assert (jan_tx["lag_sum"], jan_tx["lag_n"]) == (2, 2)                             # 2 + 0, null left out
+    jan_null_state = next(r for r in rows if r["year_month"] == "2025-01" and r["state"] is None)
+    assert jan_null_state["resp_other"] == 1                                           # kept, own group
+    response_cols = list(transform.CUBE_RESPONSE_COLUMNS.values()) + ["resp_other", "resp_none"]
+    for r in rows:                                     # every complaint in exactly one response column
+        assert sum(r[c] for c in response_cols) == r["complaints"]
+    assert sum(r["complaints"] for r in rows) == curated.count()
+
+
+def test_quality_report_lag_and_cube(spark):
+    curated = _cube_rows(spark)
+    cube = transform.monthly_cube(curated)
+    _, quarantine = transform.validate(transform.standardize(make_df(spark, [common_row()])))
+    report = quality.build_report(
+        run_id="t", rows_read={"historical": 5}, rows_product=5, quarantine=quarantine,
+        rows_valid=5, curated=curated, rows_curated=5, cube=cube,
+    )
+    lag = report["processing_lag_days"]
+    assert (lag["with_value"], lag["without_sent_date"], lag["min"], lag["max"], lag["negative"]) == (4, 1, 0, 2, 0)
+    assert report["monthly_cube"] == {"rows": cube.count(), "complaints_sum": 5, "reconciled": True}
+    assert report["checks"] == {"quarantine_share_ok": True, "cube_reconciled": True}
+    assert report["passed"] is True
+
+
+def test_quality_gate_fails_when_cube_does_not_reconcile(spark):
+    curated = _cube_rows(spark)
+    _, quarantine = transform.validate(transform.standardize(make_df(spark, [common_row()])))
+    report = quality.build_report(
+        run_id="t", rows_read={"historical": 5}, rows_product=5, quarantine=quarantine,
+        rows_valid=5, curated=curated, rows_curated=5,
+        cube=transform.monthly_cube(curated).limit(1),                      # rows lost on the way
+    )
+    assert report["checks"]["cube_reconciled"] is False
+    assert report["passed"] is False
