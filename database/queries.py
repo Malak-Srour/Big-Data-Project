@@ -9,6 +9,8 @@ Sections:
     A. Sub-issue breakdown           Q1-Q3
     B. Regional (state) variation    Q4-Q5
     C. Company response categories   Q6-Q8
+    D. Common measures               volume by month / year, submission channel,
+                                     processing lag (M11-M15)
 
 Dates: `start` is inclusive, `end` is EXCLUSIVE (the first day after the window).
 When they are None, the analysis window of metrics.md R2/R3 is used.
@@ -476,3 +478,242 @@ def response_by_issue(db, start=None, end=None) -> list[dict]:
     rows = [{"issue": i, **summarize_responses(c, MIN_GROUP_SIZE)}
             for i, c in groups.items() if i is not None]
     return sorted(rows, key=lambda r: (r["relief_pct"] is None, -(r["relief_pct"] or 0)))
+
+
+# ---------------------------------------------------------------------------
+# D. Common measures: volume, submission channel, processing lag (M11-M15)
+# ---------------------------------------------------------------------------
+# These work on every document, also on complaints loaded before the derived
+# fields year_month / processing_lag_days existed: the month comes from
+# date_received and a missing lag is computed from the two dates.
+
+MONTH = {"$dateToString": {"format": "%Y-%m", "date": "$date_received"}}
+YEAR = {"$year": "$date_received"}
+# M14: days from receipt to sending to the company (CFPB routing lag, NOT the time
+# the company took to resolve the complaint). Null when the sent date is missing.
+LAG_DAYS = {"$ifNull": ["$processing_lag_days", {"$dateDiff": {
+    "startDate": "$date_received", "endDate": "$date_sent_to_company", "unit": "day"}}]}
+
+
+def _window_bounds(db, start, end) -> tuple[datetime, datetime]:
+    """(start, end_exclusive) actually used: the given bounds, else the analysis window."""
+    window = _window_match(db, start, end)["$match"]["date_received"]
+    return window["$gte"], window["$lt"]
+
+
+def _months(start: datetime, end: datetime) -> list[str]:
+    """Every "YYYY-MM" that has at least one day in [start, end)."""
+    months, current = [], _month_start(start.year, start.month)
+    while current < end:
+        months.append(f"{current:%Y-%m}")
+        current = _month_start(current.year, current.month + 1)
+    return months
+
+
+def _year_coverage(start: datetime, end: datetime) -> dict[int, tuple[int, bool]]:
+    """year -> (number of its months in [start, end), True if the whole year is inside)."""
+    first_full = start if start == _month_start(start.year, start.month) else \
+        _month_start(start.year, start.month + 1)
+    coverage: dict[int, tuple[int, bool]] = {}
+    for month in _months(start, end):
+        year = int(month[:4])
+        complete = first_full <= datetime(year, 1, 1) and datetime(year + 1, 1, 1) <= end
+        coverage[year] = (coverage.get(year, (0, complete))[0] + 1, complete)
+    return coverage
+
+
+def _change(current: int, previous: int | None) -> tuple[int | None, float | None]:
+    """(difference, % change) against a previous period; None when there is none."""
+    if previous is None:
+        return None, None
+    return current - previous, _pct(current - previous, previous)
+
+
+def monthly_volume(db, start=None, end=None) -> list[dict]:
+    """M11 - complaints per month, month-on-month and year-on-year change.
+
+    One row per calendar month of the window, oldest first (0 for a month without
+    complaints, so the series has no gaps):
+        {"month": "YYYY-MM", "complaints",
+         "prev_month", "mom_change", "mom_change_pct",    # previous month
+         "prev_year", "yoy_change", "yoy_change_pct"}     # same month one year earlier
+    A change is None when the period it compares with is outside the window
+    (e.g. the first month, or the first 12 months for year-on-year). The newest
+    months are left out by R3 because they are still incomplete.
+    """
+    start, end = _window_bounds(db, start, end)
+    pipeline = [{"$match": {"date_received": {"$gte": start, "$lt": end}}},
+                {"$group": {"_id": MONTH, "complaints": {"$sum": 1}}}]
+    counts = {d["_id"]: d["complaints"] for d in db[COMPLAINTS].aggregate(pipeline)}
+    months = _months(start, end)
+    in_window = set(months)
+    rows = []
+    for month in months:
+        year, mon = int(month[:4]), int(month[5:])
+        n = counts.get(month, 0)
+        prev_m = f"{_month_start(year, mon - 1):%Y-%m}"
+        prev_y = f"{year - 1}-{mon:02d}"
+        prev_month = counts.get(prev_m, 0) if prev_m in in_window else None
+        prev_year = counts.get(prev_y, 0) if prev_y in in_window else None
+        mom, mom_pct = _change(n, prev_month)
+        yoy, yoy_pct = _change(n, prev_year)
+        rows.append({"month": month, "complaints": n,
+                     "prev_month": prev_month, "mom_change": mom, "mom_change_pct": mom_pct,
+                     "prev_year": prev_year, "yoy_change": yoy, "yoy_change_pct": yoy_pct})
+    return rows
+
+
+def yearly_volume(db, start=None, end=None) -> list[dict]:
+    """M12 - complaints per calendar year of the window, with year-on-year change.
+
+    Rows, oldest first:
+        {"year", "complaints", "months_in_window", "complete_year",
+         "monthly_average", "prev_year", "yoy_change", "yoy_change_pct"}
+    `complete_year` is False when the window covers only part of the year (e.g.
+    2017 starts in May, the last year stops at month M-2): compare such a year by
+    its `monthly_average`, not by its total. The year-on-year change is only given
+    when both years are complete.
+    """
+    start, end = _window_bounds(db, start, end)
+    pipeline = [{"$match": {"date_received": {"$gte": start, "$lt": end}}},
+                {"$group": {"_id": YEAR, "complaints": {"$sum": 1}}}]
+    counts = {d["_id"]: d["complaints"] for d in db[COMPLAINTS].aggregate(pipeline)}
+    rows = []
+    for year, (n_months, complete) in sorted(_year_coverage(start, end).items()):
+        n = counts.get(year, 0)
+        prev = rows[-1] if rows and rows[-1]["year"] == year - 1 else None
+        both_complete = complete and prev is not None and prev["complete_year"]
+        change, change_pct = _change(n, prev["complaints"] if both_complete else None)
+        rows.append({"year": year, "complaints": n, "months_in_window": n_months,
+                     "complete_year": complete, "monthly_average": round(n / n_months, 1),
+                     "prev_year": prev["complaints"] if both_complete else None,
+                     "yoy_change": change, "yoy_change_pct": change_pct})
+    return rows
+
+
+def complaints_by_channel(db, start=None, end=None) -> dict:
+    """M13 - complaints by submission channel (`submitted_via`) and their share.
+
+    Denominator = complaints with a channel; complaints without one are reported
+    apart (R4). Returns:
+        {"complaints", "with_channel", "without_channel",
+         "channels": [{"submitted_via", "count", "share_pct"}]}   largest first
+    The channel says how the complaint reached the CFPB, not what consumers prefer.
+    """
+    pipeline = [_window_match(db, start, end),
+                {"$group": {"_id": "$submitted_via", "count": {"$sum": 1}}}]
+    counts = {d.get("_id"): d["count"] for d in db[COMPLAINTS].aggregate(pipeline)}
+    without = counts.pop(None, 0)
+    with_channel = sum(counts.values())
+    channels = [{"submitted_via": c, "count": n, "share_pct": _pct(n, with_channel)}
+                for c, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+    return {"complaints": with_channel + without, "with_channel": with_channel,
+            "without_channel": without, "channels": channels}
+
+
+def channel_trend(db, start=None, end=None) -> list[dict]:
+    """M13 by year - share of each submission channel per calendar year.
+
+    One row per year and channel (count 0 when a channel has no complaints that
+    year), sorted by year, then channel:
+        {"year", "submitted_via", "count", "year_with_channel", "year_without_channel",
+         "share_pct", "complete_year", "too_few"}
+    Denominator = that year's complaints with a channel (R4). Years with fewer
+    than MIN_GROUP_SIZE such complaints get share_pct None and too_few True (R5).
+    `complete_year` as in yearly_volume (shares stay comparable for partial years).
+    """
+    start, end = _window_bounds(db, start, end)
+    pipeline = [{"$match": {"date_received": {"$gte": start, "$lt": end}}},
+                {"$group": {"_id": {"year": YEAR, "channel": "$submitted_via"}, "count": {"$sum": 1}}}]
+    counts: dict[tuple[int, str | None], int] = {
+        (d["_id"]["year"], d["_id"].get("channel")): d["count"] for d in db[COMPLAINTS].aggregate(pipeline)}
+    complete = {year: full for year, (_, full) in _year_coverage(start, end).items()}
+    channels = sorted({c for _, c in counts if c is not None})
+    rows = []
+    for year in sorted({y for y, _ in counts}):
+        with_channel = sum(n for (y, c), n in counts.items() if y == year and c is not None)
+        too_few = with_channel < MIN_GROUP_SIZE
+        for channel in channels:
+            n = counts.get((year, channel), 0)
+            rows.append({"year": year, "submitted_via": channel, "count": n,
+                         "year_with_channel": with_channel,
+                         "year_without_channel": counts.get((year, None), 0),
+                         "share_pct": None if too_few else _pct(n, with_channel),
+                         "complete_year": complete.get(year, False), "too_few": too_few})
+    return rows
+
+
+def _lag_stats_stage(group_id) -> dict:
+    """$group stage with the M14/M15 statistics of LAG_DAYS (input: a {"lag": ...} projection)."""
+    def within(days):
+        return {"$sum": {"$cond": [{"$and": [{"$ne": ["$lag", None]}, {"$lte": ["$lag", days]}]}, 1, 0]}}
+    return {"$group": {
+        "_id": group_id,
+        "complaints": {"$sum": 1},
+        "with_lag": {"$sum": {"$cond": [{"$ne": ["$lag", None]}, 1, 0]}},
+        "mean": {"$avg": "$lag"},                       # nulls are ignored
+        # MongoDB 7.0+: approximate percentiles (t-digest), nulls ignored; one pass.
+        "pct": {"$percentile": {"input": "$lag", "p": [0.5, 0.9], "method": "approximate"}},
+        "max": {"$max": "$lag"},
+        "same_day": within(0),
+        "within_1": within(1),
+        "within_7": within(7),
+        "negative": {"$sum": {"$cond": [{"$and": [{"$ne": ["$lag", None]}, {"$lt": ["$lag", 0]}]}, 1, 0]}},
+    }}
+
+
+def _lag_row(doc: dict, min_group: int = 0) -> dict:
+    """Flat M14/M15 row from one _lag_stats_stage result. Shares: denominator = with_lag."""
+    with_lag = doc["with_lag"]
+    too_few = with_lag < min_group or with_lag == 0
+    pct = doc.get("pct") or [None, None]
+
+    def share(n):
+        return None if too_few else _pct(n, with_lag)
+
+    return {
+        "complaints": doc["complaints"],
+        "with_lag": with_lag,
+        "without_sent_date": doc["complaints"] - with_lag,     # reported apart (R4)
+        "mean_days": None if too_few else round(doc["mean"], 2),
+        "median_days": None if too_few else pct[0],
+        "p90_days": None if too_few else pct[1],
+        "max_days": doc.get("max"),
+        "same_day_pct": share(doc["same_day"]),
+        "within_1_day_pct": share(doc["within_1"]),
+        "within_7_days_pct": share(doc["within_7"]),
+        "negative": doc["negative"],                           # 0 expected (quarantine rule)
+        "too_few": too_few,
+    }
+
+
+def processing_lag(db, start=None, end=None) -> dict:
+    """M14/M15 - processing lag in days (receipt by the CFPB -> sent to the company).
+
+    This is the CFPB ROUTING lag, NOT the time the company took to resolve the
+    complaint. Complaints without a sent date are counted apart (R4) and left out
+    of every statistic. Median and p90 are approximate (MongoDB $percentile, t-digest).
+        {"complaints", "with_lag", "without_sent_date", "mean_days", "median_days",
+         "p90_days", "max_days", "same_day_pct", "within_1_day_pct",
+         "within_7_days_pct", "negative", "too_few"}
+    """
+    pipeline = [_window_match(db, start, end), {"$project": {"lag": LAG_DAYS}}, _lag_stats_stage(None)]
+    doc = next(db[COMPLAINTS].aggregate(pipeline, allowDiskUse=True), None)
+    if doc is None:
+        doc = {"complaints": 0, "with_lag": 0, "same_day": 0, "within_1": 0, "within_7": 0, "negative": 0}
+    return _lag_row(doc)
+
+
+def processing_lag_trend(db, start=None, end=None) -> list[dict]:
+    """M15 - processing lag per month of date_received, oldest first.
+
+    One processing_lag row per month, plus "month": "YYYY-MM". Months with fewer
+    than MIN_GROUP_SIZE complaints with a sent date get None statistics and
+    too_few True (R5).
+    """
+    pipeline = [_window_match(db, start, end),
+                {"$project": {"lag": LAG_DAYS, "month": MONTH}},
+                _lag_stats_stage("$month"),
+                {"$sort": {"_id": 1}}]
+    return [{"month": d["_id"], **_lag_row(d, MIN_GROUP_SIZE)}
+            for d in db[COMPLAINTS].aggregate(pipeline, allowDiskUse=True)]
