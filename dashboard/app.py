@@ -8,6 +8,7 @@ The home page (function `home` below) shows:
   * headline numbers from agg_overview and when the data was last updated,
   * a link to the Explorer (filters on month, state, issue, type of debt, channel),
   * one key finding per section, with a link to the page that explains it,
+  * a pointer to the Project scope page (what the brief required, what we added),
   * the full limitations note.
 The analysis pages live in dashboard/pages/ and are listed in st.navigation at the end.
 """
@@ -184,6 +185,11 @@ def home() -> None:
     finding("Volume, channel and processing lag (CM1–CM3)", text,
             "pages/5_Volume_channel_lag.py", "Open Volume, channel and lag")
 
+    finding("Project scope", "What the course brief required, what we did differently or "
+            "have not done yet, and what the team added: one table with the place in the "
+            "project and the status of every requirement.", "pages/6_Project_scope.py",
+            "Open Project scope")
+
     st.divider()
     st.warning(LIMITATIONS, icon="⚠️")
 
@@ -203,5 +209,6 @@ navigation = st.navigation([
     st.Page("pages/3_Responses.py", title="Responses (Q6–Q8)", icon="📨"),
     st.Page("pages/5_Volume_channel_lag.py", title="Volume, channel, lag (CM1–CM3)", icon="📈"),
     st.Page("pages/4_Data_quality.py", title="Data quality", icon="🧪"),
+    st.Page("pages/6_Project_scope.py", title="Project scope (brief)", icon="✅"),
 ])
 navigation.run()

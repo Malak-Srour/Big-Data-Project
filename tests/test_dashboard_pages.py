@@ -36,6 +36,8 @@ PAGES = {
     "data_quality": ROOT / "dashboard" / "pages" / "4_Data_quality.py",
     "volume_channel_lag": ROOT / "dashboard" / "pages" / "5_Volume_channel_lag.py",
 }
+# Needs no database (reads dashboard/brief_coverage.json): tested apart, below.
+SCOPE_PAGE = ROOT / "dashboard" / "pages" / "6_Project_scope.py"
 TEST_DB = "cfpb_test_dashboard"
 EMPTY_DB = "cfpb_test_dashboard_empty"
 TIMEOUT = 60
@@ -274,7 +276,9 @@ def metric(at: AppTest, label: str) -> str:
 def test_home_links_the_new_pages(with_data):
     at = run("home")
     assert metric(at, "Complaints in window") == f"{queries.overview(with_data)['complaints_in_window']:,}"
-    assert "Volume, channel and processing lag" in " ".join(str(m.value) for m in at.markdown)
+    markdown = " ".join(str(m.value) for m in at.markdown)
+    assert "Volume, channel and processing lag" in markdown
+    assert "Project scope" in markdown
 
 
 def test_explorer_default_filters_reproduce_the_aggregates(with_data):
@@ -354,3 +358,51 @@ def test_explorer_reset_button_restores_the_window(with_data):
     assert metric(at, "Complaints") != default
     at.button[0].click().run()
     assert metric(at, "Complaints") == default
+
+
+# ---------------------------------------------------------------------------
+# Project scope page (what the brief required, what we added): no database needed
+# ---------------------------------------------------------------------------
+
+def run_scope() -> AppTest:
+    return AppTest.from_file(str(SCOPE_PAGE), default_timeout=TIMEOUT).run()
+
+
+def scope_rows():
+    from dashboard.brief_coverage import counts, load_coverage
+    rows = load_coverage()["rows"]
+    return rows, counts(rows)
+
+
+def test_scope_page_shows_the_honest_list_and_the_counts():
+    rows, n = scope_rows()
+    at = run_scope()
+    assert_no_exception(at)
+    assert "403" in texts(at.warning)                       # the honest list, at the top
+    assert metric(at, "Required: done") == str(n[("Required", "Done")])
+    assert metric(at, "Done differently") == str(n[("Required", "Done differently")])
+    assert metric(at, "Not done") == str(n[("Required", "Not done")])
+    assert metric(at, "Still to write") == str(n[("Required", "Document still to write")])
+    assert metric(at, "Extra work") == str(n[("Extra", "Extra")])
+    assert f"{len(rows)} of {len(rows)} rows." in texts(at.caption)
+
+
+def test_scope_page_works_when_mongodb_is_down(mongo_down):
+    at = run_scope()
+    assert_no_exception(at)
+    assert not at.error, texts(at.error)
+    assert len(at.metric) == 6
+
+
+def test_scope_page_filters_by_group_and_status():
+    rows, n = scope_rows()
+    at = run_scope()
+    at.multiselect(key="scope_group").set_value(["Required"])
+    at.multiselect(key="scope_status").set_value(["Not done", "Document still to write"])
+    at.run()
+    assert_no_exception(at)
+    wanted = n[("Required", "Not done")] + n[("Required", "Document still to write")]
+    assert f"{wanted} of {len(rows)} rows." in texts(at.caption)
+    at.multiselect(key="scope_group").set_value(["Extra"])
+    at.run()
+    assert "No rows match" in texts(at.info)                # Extra rows never have these statuses
