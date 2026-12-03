@@ -91,7 +91,7 @@ Query functions: `database/queries.py`. Aggregate collections (MongoDB, built by
 | Q6 | `response_categories` (national), `responses_by_state` | `agg_response` (`scope` = national / state) | Responses (Q6–Q8) | 4 · Q6 |
 | Q7 | `timely_rate` (`by` = None / `"state"` / `"month"`) | `agg_timely` (field `by`) | Responses (Q6–Q8) | 4 · Q7 |
 | Q8 | `response_by_issue` | `agg_response_by_issue` | Responses (Q6–Q8) | 4 · Q8 |
-| CM1 | `monthly_volume`, `yearly_volume` | `agg_monthly`, `agg_yearly` | to be added | to be added |
-| CM2 | `complaints_by_channel`, `channel_trend` | `agg_channel`, `agg_channel_yearly` | to be added | to be added |
-| CM3 | `processing_lag`, `processing_lag_trend` | `agg_lag`, `agg_lag_monthly` | to be added | to be added |
-| filters | – (Spark monthly cube) | `agg_cube_monthly` | to be added | – |
+| CM1 | `monthly_volume`, `yearly_volume` | `agg_monthly`, `agg_yearly` | Volume, channel & lag | 5 · CM1 |
+| CM2 | `complaints_by_channel`, `channel_trend` | `agg_channel`, `agg_channel_yearly` | Volume, channel & lag | 5 · CM2 |
+| CM3 | `processing_lag`, `processing_lag_trend` | `agg_lag`, `agg_lag_monthly` | Volume, channel & lag | 5 · CM3 |
+| filters | – (Spark monthly cube) | `agg_cube_monthly` | Explorer | 5 · cross-check |
