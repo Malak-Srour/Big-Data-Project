@@ -14,13 +14,14 @@ flowchart LR
         SCH[scheduler.py<br/>daily at PIPELINE_RUN_AT]
         AC[api_collector.py]
         HL[historical_load.py<br/>full load + daily snapshot]
-        SJ[spark_job.py<br/>filter, clean, validate, dedupe]
+        SJ[spark_job.py<br/>filter, clean, validate, dedupe,<br/>derive fields, monthly cube]
         LM[load_mongo.py<br/>upsert + sync, indexes, validator]
         AG[aggregates.py<br/>dashboard collections]
     end
     subgraph MinIO[MinIO bucket cfpb]
         RAW[(raw/)]
         CUR[(curated/)]
+        CUBE[(aggregates/<br/>monthly_cube)]
         QUA[(quarantine/)]
         QLT[(quality/)]
         ST[(state/<br/>high-water mark, run logs)]
@@ -37,10 +38,11 @@ flowchart LR
     AC <--> ST
     HL --> ST
     RAW --> SJ
-    SJ --> CUR & QUA & QLT
+    SJ --> CUR & CUBE & QUA & QLT
     CUR --> LM --> MDB
     MDB --> AG --> MDB
     QLT --> AG
+    CUBE --> AG
     RAW -. object list .-> AG
     MDB --> DASH
     MDB --> NB
@@ -51,7 +53,7 @@ flowchart LR
 | Service | Image | Role |
 |---|---|---|
 | `minio` | `pgsty/minio` (pinned release) | S3-compatible object store, bucket `cfpb` (volume `minio-data`) |
-| `minio-init` | `pgsty/mc` | One-shot: creates the bucket and the prefixes `raw/ curated/ quarantine/ quality/ state/` (each with an empty `.keep` object), then exits |
+| `minio-init` | `pgsty/mc` | One-shot: creates the bucket and the prefixes `raw/ curated/ quarantine/ quality/ state/` (each with an empty `.keep` object), then exits. `aggregates/` is created by the first Spark run |
 | `mongodb` | `mongo:7.0.45` | Serving database (volume `mongo-data`) |
 | `pipeline` | `cfpb-platform/pipeline:0.1.0` (root `Dockerfile`) | Idle container (`sleep infinity`) for manual runs: `make ingest`, `make pipeline`, tests, notebook. The repo is mounted at `/workspace` |
 | `scheduler` | same image | `python -m ingestion.scheduler`: runs the daily batch once a day at `PIPELINE_RUN_AT` (UTC, default 02:00) |
@@ -65,8 +67,10 @@ between them, so do not start `make pipeline` close to `PIPELINE_RUN_AT`.
 | Layer | Location | Format | Written by | Content |
 |---|---|---|---|---|
 | Raw (bulk) | `cfpb/raw/historical/ingest_date=YYYY-MM-DD/complaints.csv.zip` (a second, different file on the same day: `complaints-<sha8>.csv.zip`) | ZIP, as downloaded | `historical_load.py` | Whole CFPB database (all products). Object metadata: `sha256`, `source`, `run_id`, and for URL downloads `source-etag`, `source-last-modified`, `source-content-length`. Only the newest `RAW_SNAPSHOT_KEEP` (default 2) are kept |
+| Raw (bulk), companions | `.../ingest_date=YYYY-MM-DD/complaints.csv.gz` and `.../manifest.json` (same-day second file: `complaints-<sha8>.csv.gz`, `manifest-<sha8>.json`) | gzip CSV; JSON | `historical_load.py` (or `--backfill-manifest` for a snapshot stored before these files existed) | The **extracted copy**: the CSV inside the ZIP, gzip-compressed (the plain CSV is about 5.9 GB; gunzip gives it back byte for byte). The **manifest**: source URL, route, download time, ZIP and CSV sizes and SHA-256, total rows (19,514,116 on 2026-11-28), Debt collection rows (1,248,220), newest date received, HTTP validators, run id. Removed together with their ZIP by retention |
 | Raw (API) | `cfpb/raw/api/ingest_date=YYYY-MM-DD/run_id=<id>/page_00001.json` | JSON, exact bytes of each response | `api_collector.py` | 100 records per page, one day at a time |
-| Curated | `cfpb/curated/complaints/year=YYYY/month=M/` | Parquet | `spark_job.py` | Debt collection only, typed, cleaned, one row per `complaint_id` (contract: `processing/schema.py` `CURATED_SCHEMA`) |
+| Curated | `cfpb/curated/complaints/year=YYYY/month=M/` | Parquet | `spark_job.py` | Debt collection only, typed, cleaned, one row per `complaint_id` (contract: `processing/schema.py` `CURATED_SCHEMA`). Derived fields: `year`, `month`, `year_month` (`YYYY-MM`) and `processing_lag_days` (days from `date_received` to `date_sent_to_company`: the CFPB routing time, **not** company resolution time) |
+| Aggregates (Spark) | `cfpb/aggregates/monthly_cube/` | Parquet | `spark_job.py` (`transform.monthly_cube`) | The **monthly cube**: curated rows summed per `year_month`, `state`, `issue`, `sub_product`, `submitted_via` (complaints, timely counts, one count per response category, `lag_sum`, `lag_n`): 206,708 rows on 2026-12-03. Written only after the quality gate passed; the report checks that the cube's complaints add up to the curated rows |
 | Quarantine | `cfpb/quarantine/run_id=<id>/` | Parquet | `spark_job.py` | Rejected rows + `reason` (only written when there are rejected rows) |
 | Quality | `cfpb/quality/run_id=<id>.json` | JSON | `spark_job.py` (`processing/quality.py`) | Data-quality report per Spark run |
 | State | `cfpb/state/high_water_mark.json`, `cfpb/state/run_logs/<step>/<run_id>.json`, `cfpb/state/pipeline_pending.json` | JSON | `ingestion/common/state.py`, `ingestion/scheduler.py` | Latest `date_received` already in the raw layer; one run log per run of `historical_load`, `api_collector`, `spark_job` and `scheduler`; the pending flag exists while new raw data has not yet gone through process + load + aggregate |
@@ -92,12 +96,18 @@ Database `cfpb` (`MONGO_DB`).
 | `agg_timely` | Q7 timely rate overall / per state / per month (field `by`) | `aggregates.py` | Responses page, Home |
 | `agg_response_by_issue` | Q8 response shares and relief per issue | `aggregates.py` | Responses page |
 | `agg_overview` | One document of headline numbers (incl. `newest_date_received`) | `aggregates.py` | Home, every page's "data last updated" line |
+| `agg_monthly`, `agg_yearly` | CM1: complaints per month with month-on-month and year-on-year change (113 months); per year with `complete_year` and monthly average (10 years) | `aggregates.py` | Volume, channel & lag page, Home |
+| `agg_channel`, `agg_channel_yearly` | CM2: share per submission channel (6 channels), and per year (60 rows) | `aggregates.py` | Volume, channel & lag page, Home |
+| `agg_lag`, `agg_lag_monthly` | CM3: processing lag (one document: mean, median, p90, max, same day / 1 day / 7 days shares) and per month (113 rows) | `aggregates.py` | Volume, channel & lag page, Home |
+| `agg_cube_monthly` | The Spark monthly cube loaded from MinIO `aggregates/monthly_cube/` (206,708 documents, flag `in_window`, index on `year_month`) | `aggregates.py` (`build_cube`) | Explorer page (filters) |
 | `quality_reports` | Copy of the Spark quality reports from MinIO `quality/`, `_id` = run id | `aggregates.py` | Data quality page, Home |
 | `raw_manifest` | One document per object under MinIO `raw/`: name, kind, size, last modified, stored metadata. `_id` = object name | `aggregates.py` | Data quality page ("Raw layer files") |
 
 All `agg_*` documents carry `window_start`, `window_end` (exclusive) and `built_at`. The
-dashboard reads only the small collections (`agg_*`, `quality_reports`, `load_runs`,
-`raw_manifest`), never `complaints`.
+dashboard reads only the pre-aggregated collections (`agg_*`, `quality_reports`, `load_runs`,
+`raw_manifest`), never `complaints` and never the raw layer. All `agg_*` collections except
+the cube are built by MongoDB aggregation pipelines (the functions of `database/queries.py`);
+the cube is built by Spark and only copied into MongoDB.
 
 **Indexes on `complaints`** (`database/load_mongo.py` → `create_indexes`, idempotent, run on
 every load): one per access pattern of the questions in [`questions.md`](questions.md).
@@ -167,7 +177,7 @@ sequenceDiagram
             H-->>S: unchanged (no body downloaded)
         else new file
             H->>H: stream to disk (retries, Range resume, size check), SHA-256
-            H->>M: raw/historical/ingest_date=.../complaints.csv.zip (+ metadata), retention, mark
+            H->>M: raw/historical/ingest_date=.../complaints.csv.zip (+ metadata), .csv.gz, manifest.json, retention, mark
             H-->>S: succeeded
         else URL blocked or failed
             H->>H: use local inbox data/complaints.csv.zip (SHA-256 vs raw layer)
@@ -182,14 +192,14 @@ sequenceDiagram
     else new data (or pending from an earlier failed run)
         S->>K: process
         K->>M: read newest snapshot + all API pages
-        K->>M: quality/, quarantine/, curated/ (if gate passed)
+        K->>M: quality/, quarantine/, curated/ + aggregates/monthly_cube/ (if gate passed)
         S->>L: load
         L->>M: read curated/
         L->>D: upsert complaints, delete the ones no longer curated, record load_runs
         S->>A: aggregate
         A->>D: read complaints, swap agg_* collections
-        A->>M: read quality/ and the raw/ object list
-        A->>D: quality_reports, raw_manifest
+        A->>M: read quality/, the raw/ object list + manifests, aggregates/monthly_cube/
+        A->>D: quality_reports, raw_manifest, agg_cube_monthly
         S->>M: all three succeeded: delete state/pipeline_pending.json
     end
     S->>M: state/run_logs/scheduler/<run_id>.json
@@ -238,7 +248,7 @@ day; run `make pipeline` by hand).
 | `snapshot` | Network errors, 429 and 5xx: `CFPB_DOWNLOAD_ATTEMPTS` (default 5) attempts, backoff 5 s, 10 s, ...; after a broken connection the next attempt asks only for the missing bytes (HTTP Range + If-Range); size checked against Content-Length | URL refused or failed → local inbox file. No inbox file → exit 3 (blocked) or 2 (failed). Nothing is uploaded, nothing is deleted |
 | `process` | none | Exception → non-zero exit, curated layer of the last good run stays. Quality gate failed → exit 4 (`quality_gate_failed`), curated not overwritten. The unzipped snapshot is kept in `SPARK_STAGE_DIR/<sha256>/` for the next run; older staging folders are deleted |
 | `load` | none | Batches of 1,000 upserts, `ordered=False`: one bad document does not stop the batch. Documents refused by the validator → status `partial`, exit 1 (and no sync). Sync would delete more than `LOAD_MAX_DELETE_SHARE` of the collection → nothing deleted, status `partial` with a `message`, exit 1. Any error → `load_runs` document with status `failed` |
-| `aggregate` | none | Builders that need MinIO (`quality`, `raw_manifest`) are skipped with a message if MinIO is down; the others still run. Any other error stops the step |
+| `aggregate` | none | Builders that need MinIO (`quality`, `raw_manifest`, `cube`) are skipped with a message if MinIO is down; the others still run. A failed cube read keeps the old `agg_cube_monthly`. Any other error stops the step |
 
 Every MinIO-side step writes a run log with status `succeeded` / `failed` and the error
 (`state/run_logs/<step>/<run_id>.json`). The scheduler's own run log lists each step's
@@ -251,14 +261,15 @@ kept / cleared).
 |---|---|
 | Historical load / snapshot | The SHA-256 of the file is compared with the `sha256` metadata of every raw snapshot: same bytes → no upload, result `unchanged`. For URL downloads the HTTP validators (ETag / Last-Modified) are checked first, so an unchanged file is not even downloaded. The high-water mark only moves forward |
 | API collector | Each run writes under its own `run_id=` folder. The 3-day overlap re-reads some complaints on purpose; the duplicates are removed by the Spark dedupe |
-| Spark job | Full recompute from the raw layer on every run (newest snapshot + all API pages), dedupe on `complaint_id` (latest ingestion wins, API before historical on ties), `curated/` overwritten. Same raw → same curated |
+| Spark job | Full recompute from the raw layer on every run (newest snapshot + all API pages), dedupe on `complaint_id` (latest ingestion wins, API before historical on ties), `curated/` and the monthly cube overwritten. Same raw → same curated and the same cube |
 | MongoDB load | `ReplaceOne(..., upsert=True)` on `_id` = `complaint_id`: a second load of the same data inserts nothing. Then the sync deletes the documents whose `_meta.load_run_id` is not this load's (no longer in the curated layer); a second run finds none. Indexes and validator are created idempotently |
 | Aggregates | Each collection is built in `<name>__tmp` and renamed over the old one (`dropTarget=True`), so readers never see a half-built collection. `quality_reports` is upserted on run id |
 
 Known limitations:
 
-- `curated/` is overwritten in place (not an atomic swap), so a Spark crash in the middle
-  of the final write can leave it incomplete until the next good run.
+- `curated/` and `aggregates/monthly_cube/` are overwritten in place (not an atomic swap),
+  so a Spark crash in the middle of the final write can leave them incomplete until the next
+  good run.
 - The loader's sync (deleting complaints that left the curated layer) is protected only by
   a share limit (`LOAD_MAX_DELETE_SHARE`, default 1%): a broken read that loses fewer rows
   than that would delete them. A larger delete is refused and must be checked by hand.
@@ -277,6 +288,13 @@ Known limitations:
   client, the bulk file contains the same complaints.
 - **Pre-aggregated collections** for the dashboard: pages stay fast because they never scan
   the 1.25M complaints.
+- **One Spark-built cube for the filters**: the per-question collections answer fixed
+  questions; the Explorer needs any combination of month range, state, issue, type of debt
+  and channel. Spark sums the curated rows once per combination (additive measures only), so
+  the dashboard can filter by summing rows. Medians and percentiles are not additive: they
+  come only from the MongoDB queries.
+- **Extracted copy stored gzip-compressed**: the plain CSV is about 5.9 GB; gzip keeps it at
+  about 373 MB with the exact bytes recoverable, and its SHA-256 is in the manifest.
 - **MinIO image**: MinIO Inc. stopped publishing community Docker images and binaries in 2025
   (`minio/minio` and `minio/mc` can no longer be pulled). We use `pgsty/minio` / `pgsty/mc`,
   the Pigsty project's maintained build of the same open-source code, pinned by release tag.
