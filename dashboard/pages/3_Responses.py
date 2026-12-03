@@ -11,9 +11,9 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from dashboard.common import (NEUTRAL, SERIES, diverging, hbar, last_updated, limitations, lines,
-                              load, page_header, require, show, small_group_note, table,
-                              window_text)
+from dashboard.common import (LABEL_FIELD, NEUTRAL, SERIES, diverging, hbar, label_axis,
+                              last_updated, limitations, lines, load, page_header, require, show,
+                              small_group_note, table, window_text, wrap_label)
 
 st.set_page_config(page_title="Responses – Debt collection complaints", page_icon="📨",
                    layout="wide")
@@ -153,7 +153,8 @@ if require(by_issue, "response-by-issue aggregates"):
         shown.assign(relief="Non-monetary relief", share_pct=shown["non_monetary_relief_pct"]),
         shown.assign(relief="Monetary relief", share_pct=shown["monetary_relief_pct"]),
     ])
-    order = shown.sort_values("relief_pct", ascending=False)["issue"].tolist()
+    relief[LABEL_FIELD] = relief["issue"].map(wrap_label)  # long names on several lines
+    order = [wrap_label(i) for i in shown.sort_values("relief_pct", ascending=False)["issue"]]
     kinds = ["Non-monetary relief", "Monetary relief"]
     chart = (
         alt.Chart(relief)
@@ -161,8 +162,7 @@ if require(by_issue, "response-by-issue aggregates"):
         .encode(
             x=alt.X("share_pct:Q", stack=True, title="Share of final responses (%)",
                     axis=alt.Axis(format=".0f", grid=True)),
-            y=alt.Y("issue:N", sort=order, title=None,
-                    axis=alt.Axis(labelLimit=380, labelOverlap=False)),
+            y=alt.Y(f"{LABEL_FIELD}:N", sort=order, title=None, axis=label_axis()),
             color=alt.Color("relief:N", title=None,
                             scale=alt.Scale(domain=kinds, range=SERIES[:2]),
                             legend=alt.Legend(orient="top")),

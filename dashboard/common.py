@@ -8,6 +8,7 @@ What is in here:
     load_cube               the monthly cube (agg_cube_monthly) ready for the Explorer filters
     page_header, limitations, small_group_note, last_updated   captions every page needs
     hbar, lines, diverging  the three chart forms we use (magnitude, time, polarity)
+    wrap_label, label_axis  category labels over several lines (readable on a phone)
     change_bars             polarity over time (month-on-month / year-on-year change)
     show, dataframe         draw a chart / a table (with a fallback when pyarrow is broken)
     table, download         "show as table" + download-as-CSV under a chart
@@ -181,20 +182,58 @@ def last_updated() -> None:
 # Bars have 4px rounded ends, lines are 2px, every mark has a tooltip.
 # ---------------------------------------------------------------------------
 
+LABEL_WIDTH = 26  # characters per line of a bar label (about 150 px at the axis font)
+LABEL_FIELD = "_label"  # column holding the wrapped label of a bar chart
+
+
+def wrap_label(text, width: int = LABEL_WIDTH) -> str:
+    """'Took or threatened to take negative or legal action' ->
+    'Took or threatened to take|negative or legal action' (lines joined by "|").
+
+    Long category names are split over several lines so that on a phone (400 px wide)
+    the labels no longer take the whole width and leave no room for the bars."""
+    lines_, current = [], ""
+    for word in str(text).split():
+        if current and len(current) + 1 + len(word) > width:
+            lines_.append(current)
+            current = word
+        else:
+            current = f"{current} {word}".strip()
+    lines_.append(current)
+    return "|".join(lines_)
+
+
+def label_axis() -> alt.Axis:
+    """Category axis that draws a wrapped label (wrap_label) on several lines."""
+    return alt.Axis(labelLimit=200, labelOverlap=False, labelExpr="split(datum.label, '|')")
+
+
+def with_labels(df: pd.DataFrame, y: str) -> tuple[pd.DataFrame, int]:
+    """Copy of df with the wrapped labels of column y in LABEL_FIELD, and the most lines."""
+    data = df.copy()
+    data[LABEL_FIELD] = data[y].map(wrap_label)
+    most = int(data[LABEL_FIELD].str.count(r"\|").max() + 1) if len(data) else 1
+    return data, most
+
+
 def hbar(df: pd.DataFrame, x: str, y: str, x_title: str, tooltip: list,
          color: str = BLUE, fmt: str = ",.0f", sort="-x", height_per_bar: int = 34) -> alt.Chart:
-    """Sorted horizontal bar chart, one series (the title names it, so no legend)."""
+    """Sorted horizontal bar chart, one series (the title names it, so no legend).
+    Long labels are wrapped over several lines (wrap_label)."""
+    data, most = with_labels(df, y)
+    if isinstance(sort, list):
+        sort = [wrap_label(v) for v in sort]
+    per_bar = max(height_per_bar, 16 * most + 14)
     return (
-        alt.Chart(df)
+        alt.Chart(data)
         .mark_bar(color=color, cornerRadiusEnd=4)
         .encode(
             x=alt.X(f"{x}:Q", title=x_title, axis=alt.Axis(format=fmt, grid=True)),
-            y=alt.Y(f"{y}:N", sort=sort, title=None,
-                    axis=alt.Axis(labelLimit=380, labelOverlap=False)),
+            y=alt.Y(f"{LABEL_FIELD}:N", sort=sort, title=None, axis=label_axis()),
             tooltip=tooltip,
         )
         # Streamlit fits the axis into the height too, so add room for it (bars stay readable).
-        .properties(height=max(160, height_per_bar * len(df) + 50))
+        .properties(height=max(160, per_bar * len(data) + 50))
     )
 
 
@@ -237,15 +276,15 @@ def diverging(df: pd.DataFrame, x: str, y: str, x_title: str, tooltip: list,
               labels: tuple[str, str] = ("Above national", "Below national"),
               fmt: str = "+.1f") -> alt.LayerChart:
     """Bars left/right of a grey zero line: red = above, blue = below (with legend)."""
-    data = df.copy()
+    data, most = with_labels(df, y)
     data["direction"] = data[x].apply(lambda d: labels[0] if d >= 0 else labels[1])
     bars = (
         alt.Chart(data)
         .mark_bar(cornerRadiusEnd=4)
         .encode(
             x=alt.X(f"{x}:Q", title=x_title, axis=alt.Axis(format=fmt, grid=True)),
-            y=alt.Y(f"{y}:N", sort=alt.EncodingSortField(x, order="descending"), title=None,
-                    axis=alt.Axis(labelLimit=380, labelOverlap=False)),
+            y=alt.Y(f"{LABEL_FIELD}:N", sort=alt.EncodingSortField(x, order="descending"),
+                    title=None, axis=label_axis()),
             color=alt.Color("direction:N", title=None,
                             scale=alt.Scale(domain=list(labels), range=[ABOVE, BELOW]),
                             legend=alt.Legend(orient="top")),
@@ -253,7 +292,8 @@ def diverging(df: pd.DataFrame, x: str, y: str, x_title: str, tooltip: list,
         )
     )
     # + room for the legend on top and the axis below, so few bars are not squeezed.
-    return (bars + zero_rule()).properties(height=max(160, 34 * len(data) + 90))
+    per_bar = max(34, 16 * most + 14)
+    return (bars + zero_rule()).properties(height=max(160, per_bar * len(data) + 90))
 
 
 def change_bars(df: pd.DataFrame, x: str, y: str, y_title: str, tooltip: list,
