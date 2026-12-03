@@ -34,6 +34,20 @@ handling of empty values, and the limitations note.
 | **Q7** | What share of complaints get a timely response, and does it vary by state and over time? | M10 | `timely`, `state`, `date_received` |
 | **Q8** | How do response categories (especially relief) differ across issues? | M8, M9 by issue | `company_response`, `issue` |
 
+## D. Common measures (brief section 9.1)
+
+The brief asks every group for these measures in addition to its own questions. They do
+not change Q1–Q8.
+
+| ID | Measure | Metric | Columns used |
+|---|---|---|---|
+| **CM1** | How many complaints were received per month and per year, and how did that change month on month and year on year? | M11, M12 | `date_received` (`year_month`) |
+| **CM2** | Through which channels do complaints reach the CFPB, and how did the mix change by year? | M13 | `submitted_via`, `date_received` |
+| **CM3** | How long does the CFPB take to send a complaint to the company (processing lag), and did it change over time? | M14, M15 | `date_received`, `date_sent_to_company` (`processing_lag_days`) |
+
+Cautions (metrics.md): the newest months are incomplete; the processing lag is routing time,
+not resolution time; a change in the channel mix is not a change in consumer preference.
+
 ## Wording rules (fairness)
 
 We describe **what consumers complained about and how complaints were closed**. We do not
@@ -55,6 +69,8 @@ claim anything about company quality or the true size of a problem. In particula
 | "Do companies treat consumers fairly?" | We only see the response category the company reported, not what really happened. | Q6/Q8: "how complaints were **closed**, as reported by the company". |
 | "Are complaints increasing?" (up to today) | The latest months are incomplete (late responses and publication). | Q2/Q7 stop at month M − 2 (metrics.md R3). |
 | "How did the issue mix change since 2012?" | The CFPB changed the debt collection categories in April 2017. | Window starts May 2017 (metrics.md R2). |
+| "How fast do companies resolve complaints?" | The data has no resolution date; `date_sent_to_company` is when the CFPB routed the complaint. | CM3: "processing lag: days until the CFPB sent the complaint to the company". |
+| "Do consumers prefer the phone now?" | `submitted_via` follows the CFPB's intake and referral processes, not only consumer choice. | CM2: "channel through which complaints reached the CFPB". |
 
 ## Out of scope
 Streaming, machine learning, NLP on narratives, causal claims about company behaviour,
@@ -75,3 +91,7 @@ Query functions: `database/queries.py`. Aggregate collections (MongoDB, built by
 | Q6 | `response_categories` (national), `responses_by_state` | `agg_response` (`scope` = national / state) | Responses (Q6–Q8) | 4 · Q6 |
 | Q7 | `timely_rate` (`by` = None / `"state"` / `"month"`) | `agg_timely` (field `by`) | Responses (Q6–Q8) | 4 · Q7 |
 | Q8 | `response_by_issue` | `agg_response_by_issue` | Responses (Q6–Q8) | 4 · Q8 |
+| CM1 | `monthly_volume`, `yearly_volume` | `agg_monthly`, `agg_yearly` | to be added | to be added |
+| CM2 | `complaints_by_channel`, `channel_trend` | `agg_channel`, `agg_channel_yearly` | to be added | to be added |
+| CM3 | `processing_lag`, `processing_lag_trend` | `agg_lag`, `agg_lag_monthly` | to be added | to be added |
+| filters | – (Spark monthly cube) | `agg_cube_monthly` | to be added | – |

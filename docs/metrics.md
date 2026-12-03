@@ -30,6 +30,29 @@ Column names follow the data contract (curated layer / MongoDB, `processing/sche
 | **M9** | Relief rate | complaints with `company_response` ∈ {Closed with monetary relief, Closed with non-monetary relief} | same denominator as M8 (final responses) | Monetary and non-monetary relief also reported separately. "Relief" is as reported by the company, not verified. | Q6, Q8 |
 | **M10** | Timely response rate | complaints with `timely = true` | complaints with `timely` not null | Computed overall, by state (R5) and by month. | Q7 |
 
+### Common measures (brief section 9.1)
+
+| ID | Metric | Numerator | Denominator | Filters / notes | Used by |
+|---|---|---|---|---|---|
+| **M11** | Monthly complaint volume, month-on-month and year-on-year change | complaints per calendar month of `date_received` | – (counts). Change: (month − compared month) / compared month | Every month of the window is listed (0 when empty). Month-on-month compares with the previous month, year-on-year with the same month one year earlier; the change is empty when the compared month is outside the window, and the % change is empty when the compared month has 0 complaints. | CM1 |
+| **M12** | Yearly complaint volume | complaints per calendar year of `date_received` | – (counts) | `complete_year` = all 12 months inside the window. **2017 (from May) and the last year (to month M − 2) are partial:** compare them by `monthly_average`, not by their total. Year-on-year change only between two complete years. | CM1 |
+| **M13** | Submission channel share | complaints with `submitted_via = C` | complaints with `submitted_via` not null | Overall and per year (R5 per year). Complaints without a channel are reported separately (R4). | CM2 |
+| **M14** | Processing lag | days from `date_received` to `date_sent_to_company` (`processing_lag_days`, derived by Spark) | complaints with a sent date | Mean, median and 90th percentile (median and p90 approximate: MongoDB `$percentile`, Spark `percentile_approx`), maximum, share sent the same day / within 1 day / within 7 days. Complaints without a sent date are reported separately (R4). Never negative: "sent before received" rows are quarantined. | CM3 |
+| **M15** | Processing lag by month | M14 per calendar month of `date_received` | complaints with a sent date in that month | R5 per month (< 100 complaints with a sent date: no statistics). | CM3 |
+
+**Cautions for M11–M15** (shown with every chart that uses them):
+
+- **Recent months are incomplete.** Complaints are published late and companies have up to
+  60 days to respond, so the newest months look low. R3 already stops the window at month
+  M − 2, but a drop at the very end of a series should still be read with care, and partial
+  years (M12) must not be compared by their totals.
+- **The processing lag is not resolution time.** M14 measures how long the CFPB took to send
+  the complaint to the company (routing). It says nothing about how long the company took to
+  respond or to resolve the problem; the data only has the `timely` flag for that (M10).
+- **A change in the channel mix is not a change in consumer preference.** `submitted_via`
+  records how the complaint reached the CFPB (web form, phone, referral from another agency,
+  …). Shifts follow the CFPB's own intake and referral processes as much as consumer choice.
+
 ## 3. Dependencies
 
 1. **Curated layer:** the metrics rely on the data contract (work plan §4.1): empty strings
@@ -40,3 +63,12 @@ Column names follow the data contract (curated layer / MongoDB, `processing/sche
    library needed. Without it, Q4 shows counts only.
 3. **Window end (R3):** computed automatically from the loaded data, so the dashboard and
    the notebook always use the same cut-off. The exact dates are written in the report.
+4. **Derived fields (M11–M15):** `year_month` and `processing_lag_days` are derived by Spark
+   in the curated layer. The queries compute the month and the lag from `date_received` /
+   `date_sent_to_company` when a document was loaded before these fields existed, so the
+   results do not depend on them.
+5. **Monthly cube:** Spark also writes the additive measures per month, state, issue, type of
+   debt and channel (`aggregates/monthly_cube/` in MinIO → MongoDB `agg_cube_monthly`), so
+   M10, M11, M13 and the mean of M14 can be recomputed for any filter by summing:
+   timely rate = Σ `timely_yes` / Σ `timely_known`, mean lag = Σ `lag_sum` / Σ `lag_n`.
+   Medians and percentiles cannot be summed: they come only from the queries.

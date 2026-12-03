@@ -9,8 +9,10 @@ docker compose exec -T pipeline pytest -q tests/test_ingestion_scheduler.py   # 
 ```
 
 The tests never touch the real data: MongoDB tests use their own databases (`cfpb_test`,
-`cfpb_test_sub_issues`, `cfpb_test_states`, `cfpb_test_responses`, dropped at the end) and
-the end-to-end test uses its own bucket `cfpb-e2e-test`.
+`cfpb_test_sub_issues`, `cfpb_test_states`, `cfpb_test_responses`, `cfpb_test_volume`,
+dropped at the end) and the end-to-end test uses its own bucket `cfpb-e2e-test`.
+`conftest.py` points the `cube` aggregate builder at a prefix that never exists, so no test
+loads the real monthly cube.
 
 | File | Test functions | Needs | What it checks |
 |---|---|---|---|
@@ -21,11 +23,12 @@ the end-to-end test uses its own bucket `cfpb-e2e-test`.
 | `test_processing_job_helpers.py` | 8 | nothing (no JVM started, `FakeMinio`) | Spark job helpers: newest snapshot choice, clean-up of old staging folders, `--sample` guard, exit code 4, gate message, cube path under the output base |
 | `test_processing_transform.py` | 17 | Spark | Transformations, each validation rule, dedupe, curated columns, derived `year_month` / `processing_lag_days`, monthly cube measures, reading CSV and API pages, quality report (lag summary, cube reconciliation) |
 | `test_end_to_end.py` | 3 | Spark (+ MinIO for the last test) | sample → ZIP → historical_load → raw → spark_job → curated / cube / quality, locally and through MinIO + S3A; **quality gate on bad data**: 10 % rows with an invalid state → exit code 4, curated layer and cube unchanged |
-| `test_database_indexes.py` | 5 | MongoDB | Indexes and the `$jsonSchema` validator on `complaints` |
+| `test_database_indexes.py` | 6 | MongoDB | Indexes and the `$jsonSchema` validator on `complaints` (incl. the derived fields; old documents without them stay valid) |
 | `test_database_load.py` | 7 | MongoDB, Spark | Loading the dev sample: document shape, idempotent upserts, `load_runs`; sync deletes complaints that left the curated layer, the safety limit blocks a large delete, a sample load never deletes |
 | `test_database_sub_issues.py` | 10 | MongoDB | Q1–Q3 queries, overview, `build_aggregates`, quality-report copy, `raw_manifest` builder (with `FakeMinio`), builders skipped when MinIO is down |
 | `test_database_states.py` | 6 | MongoDB | Analysis window (R2/R3), population file, Q4–Q5 queries and state aggregates |
 | `test_database_responses.py` | 5 | MongoDB | Q6–Q8 queries and response aggregates |
+| `test_database_volume_channel_lag.py` | 15 | MongoDB (+ Spark for the last test) | Common measures M11–M15: monthly / yearly volume with MoM and YoY change and partial years, channel shares with nulls apart, processing lag (also for documents without the derived fields), R5; aggregates; `cube` builder (index, `in_window`, swap, skipped without cube or MinIO, failed read keeps the old collection, Spark Parquet reader) |
 | `conftest.py` | – | – | Makes the repo root importable; one shared local SparkSession |
 | `fakes.py` | – | – | `FakeMinio`: in-memory stand-in for the MinIO client (objects, metadata, size, last modified) |
 | `sample/sample.csv` | – | – | 5,000-row development sample (`Debt collection` only). Real CFPB rows (newest 5,000, bulk file of 2026-11-21) – see `docs/data_dictionary.md` |

@@ -65,6 +65,10 @@ its own group). All measures add up, so any filter can sum them again:
 | `resp_other`, `resp_none` | Any other response value (older categories); no response (null). The `resp_*` columns of a row add up to `complaints` |
 | `lag_sum`, `lag_n` | Sum and count of `processing_lag_days` (nulls left out): mean lag = `lag_sum / lag_n` |
 
+In MongoDB the cube is the collection `agg_cube_monthly` (built by `database/aggregates.py`,
+builder `cube`): the same columns plus `in_window` (the month lies inside the analysis
+window, metrics.md R2/R3), `window_start`, `window_end`, `built_at`; index on `year_month`.
+
 Dates are stored in MongoDB as datetimes at midnight UTC (MongoDB has no plain date type).
 Reference data for M6: `database/reference/state_population.json` (US Census 2020 resident
 population, 50 states + DC).
