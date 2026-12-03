@@ -420,7 +420,7 @@ Key commits: 2026-11-21 Malak "ingestion: historical load, incremental API colle
 
 > **SAY · Zahraa**
 >
-> Everything the brief asked for is running, and we added extras.
+> The chain the brief asks for runs, and we added extras.
 > Four we have not shown: a schema check inside MongoDB, an atomic swap so the dashboard never sees half a table, no percentages for groups under one hundred complaints, and a study guide.
 > Two limits remain. Spark reprocesses the whole file every time, on one laptop. And nothing stops a manual run from overlapping the nightly one.
 > Next, we would process only the new data.
