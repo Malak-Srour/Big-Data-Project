@@ -53,9 +53,9 @@ c3.metric("Year-on-year change (latest month)", pct(last["yoy_change_pct"]),
 
 show(lines(monthly, "date", "complaints", None, "Complaints per month",
            tooltip=[alt.Tooltip("month", title="Month"),
-                    alt.Tooltip("complaints", title="Complaints", format=","),
-                    alt.Tooltip("mom_change_pct", title="vs previous month %", format="+.1f"),
-                    alt.Tooltip("yoy_change_pct", title="vs same month last year %",
+                    alt.Tooltip("complaints:Q", title="Complaints", format=","),
+                    alt.Tooltip("mom_change_pct:Q", title="vs previous month %", format="+.1f"),
+                    alt.Tooltip("yoy_change_pct:Q", title="vs same month last year %",
                                 format="+.1f")]))
 st.caption(f"Complaints received per month, {window} (counts, no denominator). {INCOMPLETE}")
 
@@ -64,10 +64,10 @@ change = st.radio("Change", ["Year-on-year (same month one year earlier)",
 column = "yoy_change_pct" if change.startswith("Year") else "mom_change_pct"
 show(change_bars(monthly, "date", column, "Change (%)", fmt="+.0f",
                  tooltip=[alt.Tooltip("month", title="Month"),
-                          alt.Tooltip("complaints", title="Complaints", format=","),
-                          alt.Tooltip("prev_year" if column.startswith("yoy") else "prev_month",
+                          alt.Tooltip("complaints:Q", title="Complaints", format=","),
+                          alt.Tooltip(("prev_year:Q" if column.startswith("yoy") else "prev_month:Q"),
                                       title="Compared month", format=","),
-                          alt.Tooltip(column, title="Change %", format="+.1f")]))
+                          alt.Tooltip(f"{column}:Q", title="Change %", format="+.1f")]))
 st.caption(f"{change.split(' (')[0]} change in %, per month received, {window} (denominator: "
            "the compared month). Red = more complaints than the compared month, blue = fewer. "
            "The first months have no bar because the compared month is outside the window.")
@@ -93,10 +93,10 @@ if require(yearly, "yearly volume aggregates"):
                 else ("complaints", "Complaints in the year"))
     show(hbar(yearly, x, "label", title, sort=yearly["label"].tolist(),
               tooltip=[alt.Tooltip("year", title="Year"),
-                       alt.Tooltip("complaints", title="Complaints", format=","),
-                       alt.Tooltip("months_in_window", title="Months in window"),
-                       alt.Tooltip("monthly_average", title="Per month", format=",.0f"),
-                       alt.Tooltip("yoy_change_pct", title="Change vs previous year %",
+                       alt.Tooltip("complaints:Q", title="Complaints", format=","),
+                       alt.Tooltip("months_in_window:Q", title="Months in window"),
+                       alt.Tooltip("monthly_average:Q", title="Per month", format=",.0f"),
+                       alt.Tooltip("yoy_change_pct:Q", title="Change vs previous year %",
                                    format="+.1f")]))
     st.caption(f"Complaints per calendar year, received {window}. Years marked 'partial' have "
                "fewer than 12 months in the window; the year-on-year change is only given "
@@ -125,8 +125,8 @@ if require(channels, "submission channel aggregates"):
     without = int(channels["without_channel"].iloc[0])
     show(hbar(channels, "share_pct", "submitted_via", "Share of complaints (%)", fmt=".0f",
               tooltip=[alt.Tooltip("submitted_via", title="Channel"),
-                       alt.Tooltip("share_pct", title="Share %", format=".2f"),
-                       alt.Tooltip("count", title="Complaints", format=",")]))
+                       alt.Tooltip("share_pct:Q", title="Share %", format=".2f"),
+                       alt.Tooltip("count:Q", title="Complaints", format=",")]))
     st.caption(f"Share of complaints with a channel, received {window} (denominator: "
                f"{with_channel:,} complaints). Without a channel: {without:,}, left out.")
     table(channels[["submitted_via", "count", "share_pct"]]
@@ -161,9 +161,9 @@ if require(channels, "submission channel aggregates"):
                    fmt=".1f", domain=domain, colors=colors, x_title="Year received",
                    tooltip=[alt.Tooltip("year_label", title="Year"),
                             alt.Tooltip("channel", title="Channel"),
-                            alt.Tooltip("share_pct", title="Share %", format=".2f"),
-                            alt.Tooltip("count", title="Complaints", format=","),
-                            alt.Tooltip("year_with_channel", title="Year total", format=",")]))
+                            alt.Tooltip("share_pct:Q", title="Share %", format=".2f"),
+                            alt.Tooltip("count:Q", title="Complaints", format=","),
+                            alt.Tooltip("year_with_channel:Q", title="Year total", format=",")]))
         st.caption(f"Share of each year's complaints with a channel, received {window} "
                    "(denominator: that year's complaints with a channel). Shares stay comparable "
                    "for partial years. 'Other channels' adds up the smaller ones "
@@ -217,7 +217,7 @@ if require(lag, "processing lag aggregates"):
         show(hbar(bands, "share_pct", "band", "Share of complaints with a sent date (%)",
                   fmt=".0f", sort=bands["band"].tolist(),
                   tooltip=[alt.Tooltip("band", title="Lag"),
-                           alt.Tooltip("share_pct", title="Share %", format=".2f")]))
+                           alt.Tooltip("share_pct:Q", title="Share %", format=".2f")]))
         st.caption(f"How long complaints received {window} waited before being sent to the "
                    f"company (denominator: {int(row['with_lag']):,} complaints with a sent date).")
         table(bands.rename(columns={"band": "lag", "share_pct": "share %"}),
@@ -231,13 +231,17 @@ if require(lag, "processing lag aggregates"):
                                 var_name="statistic", value_name="days").dropna(subset=["days"])
         long["statistic"] = long["statistic"].map(names)
         st.markdown("**Processing lag by month received**")
-        show(lines(long, "date", "days", "statistic", "Days from receipt to company",
-                   fmt=".0f", domain=list(names.values()),
-                   tooltip=[alt.Tooltip("month", title="Month"),
-                            alt.Tooltip("statistic", title="Statistic"),
-                            alt.Tooltip("days", title="Days", format=".1f"),
-                            alt.Tooltip("with_lag", title="Complaints with a sent date",
-                                        format=",")]))
+        if long.empty:
+            st.info(f"No month has {MIN_GROUP_SIZE} or more complaints with a sent date, so "
+                    "no monthly statistics can be shown (R5).")
+        else:
+            show(lines(long, "date", "days", "statistic", "Days from receipt to company",
+                       fmt=".0f", domain=list(names.values()),
+                       tooltip=[alt.Tooltip("month", title="Month"),
+                                alt.Tooltip("statistic", title="Statistic"),
+                                alt.Tooltip("days:Q", title="Days", format=".1f"),
+                                alt.Tooltip("with_lag:Q", title="Complaints with a sent date",
+                                            format=",")]))
         st.caption(f"Median, mean and 90th percentile of the lag per month received, {window} "
                    "(denominator: that month's complaints with a sent date; months with fewer "
                    f"than {MIN_GROUP_SIZE} have no value).")
