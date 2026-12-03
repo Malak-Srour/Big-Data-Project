@@ -19,6 +19,15 @@ Collections (the agg_* documents also have `window_start`, `window_end`, `built_
     C  agg_response              Q6: response shares + relief, national + per state
        agg_timely                Q7: timely rate overall / per state / per month
        agg_response_by_issue     Q8: response shares + relief per issue
+    D  agg_monthly               M11: complaints per month, month-on-month + year-on-year change
+       agg_yearly                M12: complaints per year (complete_year flag, monthly average)
+       agg_channel               M13: share per submission channel (+ with/without channel)
+       agg_channel_yearly        M13: channel shares per year
+       agg_lag                   M14: processing lag (one document: mean, median, p90, shares)
+       agg_lag_monthly           M15: processing lag per month
+       agg_cube_monthly          Spark's monthly cube (MinIO aggregates/monthly_cube/, Parquet):
+                                 additive measures per month, state, issue, type of debt and
+                                 channel, for the dashboard filters; index on year_month
     -  agg_overview              one document of headline numbers (queries.overview)
        quality_reports           copy of the Spark data-quality reports in MinIO
                                  (cfpb/quality/run_id=<id>.json), _id = run_id
@@ -53,20 +62,32 @@ class BuilderSkipped(Exception):
     """A builder could not run (e.g. MinIO is down); the message says why."""
 
 
-def _swap_collection(db, name: str, docs: list[dict]) -> int:
+def _swap_collection(db, name: str, docs, indexes: list | None = None, batch_size: int = 10_000) -> int:
     """Write docs to `name` in one swap: readers never see a half-built collection.
 
-    The documents go to `<name>__tmp`, which is then renamed over `name`. With no
-    documents the collection is simply dropped. Returns the number of documents.
+    The documents (a list or any iterable, inserted batch_size at a time) go to
+    `<name>__tmp`, which gets the `indexes` (lists of (field, direction) keys) and
+    is then renamed over `name` (indexes move with it). With no documents the
+    collection is simply dropped. Returns the number of documents.
     """
     tmp = f"{name}__tmp"
     db[tmp].drop()
-    if docs:
-        db[tmp].insert_many(docs)
+    count, batch = 0, []
+    for doc in docs:
+        batch.append(doc)
+        if len(batch) >= batch_size:
+            db[tmp].insert_many(batch)
+            count, batch = count + len(batch), []
+    if batch:
+        db[tmp].insert_many(batch)
+        count += len(batch)
+    if count:
+        for keys in indexes or []:
+            db[tmp].create_index(keys)
         db[tmp].rename(name, dropTarget=True)
     else:
         db[name].drop()
-    return len(docs)
+    return count
 
 
 def _replace_collection(db, name: str, rows: list[dict], window, built_at) -> int:
@@ -130,6 +151,114 @@ def build_response_aggregates(db, window, built_at) -> dict:
             db, "agg_response_by_issue", queries.response_by_issue(db, start, end),
             window, built_at),
     }
+
+
+def build_volume_aggregates(db, window, built_at) -> dict:
+    """Section D: agg_monthly (M11: month, MoM, YoY) and agg_yearly (M12, partial years flagged)."""
+    start, end = window
+    return {
+        "agg_monthly": _replace_collection(
+            db, "agg_monthly", queries.monthly_volume(db, start, end), window, built_at),
+        "agg_yearly": _replace_collection(
+            db, "agg_yearly", queries.yearly_volume(db, start, end), window, built_at),
+    }
+
+
+def build_channel_aggregates(db, window, built_at) -> dict:
+    """Section D: agg_channel (M13 share per channel) and agg_channel_yearly (share per year)."""
+    start, end = window
+    channels = queries.complaints_by_channel(db, start, end)
+    # The denominator and the null count are copied on every row (R4), like agg_issue.
+    rows = [{**r, "with_channel": channels["with_channel"], "without_channel": channels["without_channel"]}
+            for r in channels["channels"]]
+    return {
+        "agg_channel": _replace_collection(db, "agg_channel", rows, window, built_at),
+        "agg_channel_yearly": _replace_collection(
+            db, "agg_channel_yearly", queries.channel_trend(db, start, end), window, built_at),
+    }
+
+
+def build_lag_aggregates(db, window, built_at) -> dict:
+    """Section D: agg_lag (one document, M14) and agg_lag_monthly (M15 per month)."""
+    start, end = window
+    return {
+        "agg_lag": _replace_collection(db, "agg_lag", [queries.processing_lag(db, start, end)],
+                                       window, built_at),
+        "agg_lag_monthly": _replace_collection(
+            db, "agg_lag_monthly", queries.processing_lag_trend(db, start, end), window, built_at),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Monthly cube: Spark's aggregates/monthly_cube/ Parquet -> agg_cube_monthly
+# ---------------------------------------------------------------------------
+CUBE_PREFIX = "aggregates/monthly_cube/"  # written by processing/spark_job.py (transform.CUBE_PATH)
+CUBE_COLLECTION = "agg_cube_monthly"
+
+
+def cube_objects(client) -> list[str]:
+    """The Parquet files of the monthly cube in MinIO (empty before the first Spark run)."""
+    return [n for n in minio_client.list_objects(client, prefix=CUBE_PREFIX) if n.endswith(".parquet")]
+
+
+def read_cube_rows(path: str):
+    """Yield the cube rows of a Parquet folder as plain dicts (s3a://... or a local path).
+
+    The pipeline image has no Parquet reader besides Spark (no pyarrow), so a local
+    Spark session is started for this builder only. It is stopped at the end,
+    unless one was already running (e.g. the test session), which is reused.
+    toLocalIterator() streams the rows, so the cube never has to fit in memory twice.
+    """
+    from pyspark.sql import SparkSession
+
+    from processing.spark_job import build_spark
+
+    running = SparkSession.getActiveSession()
+    spark = build_spark("cfpb-aggregates-cube", s3=path.startswith("s3a://"))
+    try:
+        for row in spark.read.parquet(path).toLocalIterator():
+            yield row.asDict()
+    finally:
+        if running is None:
+            spark.stop()
+
+
+def cube_documents(rows, window, built_at):
+    """Cube rows -> agg_cube_monthly documents.
+
+    Each document keeps the five dimensions and the additive measures as Spark
+    wrote them, plus `in_window` (its month lies inside the analysis window R2/R3,
+    the dashboard's default date range) and the usual window / built_at stamps.
+    """
+    start, end = window
+    first, last = f"{start:%Y-%m}", f"{end:%Y-%m}"  # end is exclusive
+    for row in rows:
+        yield {**row, "in_window": first <= row["year_month"] < last,
+               "window_start": start, "window_end": end, "built_at": built_at}
+
+
+def build_cube(db, window, built_at) -> dict:
+    """agg_cube_monthly: the Spark monthly cube, for the dashboard's filters.
+
+    Skipped (other builders go on) when MinIO is down, when there is no cube yet
+    (Spark job not run since the cube was added) or when PySpark is missing.
+    Swapped in atomically, with an index on year_month.
+    """
+    try:
+        client = minio_client.get_client()
+        objects = cube_objects(client)
+    except (S3Error, HTTPError, OSError, KeyError) as exc:
+        raise BuilderSkipped(f"MinIO not reachable ({type(exc).__name__}: {exc})") from exc
+    if not objects:
+        raise BuilderSkipped(f"no monthly cube under {CUBE_PREFIX} yet: run the Spark job first")
+    try:
+        import pyspark  # noqa: F401
+    except ImportError as exc:
+        raise BuilderSkipped("PySpark is not installed: cannot read the cube Parquet") from exc
+    path = f"s3a://{minio_client.bucket_name()}/{CUBE_PREFIX}"
+    docs = cube_documents(read_cube_rows(path), window, built_at)
+    count = _swap_collection(db, CUBE_COLLECTION, docs, indexes=[[("year_month", 1)]])
+    return {CUBE_COLLECTION: count}
 
 
 def build_overview(db, window, built_at) -> dict:
@@ -263,9 +392,13 @@ BUILDERS = {
     "sub_issue": build_sub_issue_aggregates,
     "state": build_state_aggregates,
     "response": build_response_aggregates,
+    "volume": build_volume_aggregates,
+    "channel": build_channel_aggregates,
+    "lag": build_lag_aggregates,
     "overview": build_overview,
     "quality": build_quality_reports,
     "raw_manifest": build_raw_manifest,
+    "cube": build_cube,
 }
 
 

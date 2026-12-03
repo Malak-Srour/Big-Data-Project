@@ -202,7 +202,7 @@ class _DownMinio:
 def test_quality_builder_skipped_when_minio_is_down(db, monkeypatch):
     monkeypatch.setattr(aggregates.minio_client, "get_client", lambda: _DownMinio())
     result = build_aggregates(db)
-    assert result["skipped"] == ["quality", "raw_manifest"]
+    assert result["skipped"] == ["quality", "raw_manifest", "cube"]
     assert "quality_reports" not in result["built"] and "raw_manifest" not in result["built"]
     assert result["built"]["agg_overview"] == 1  # the other builders still ran
 
