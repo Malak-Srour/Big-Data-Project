@@ -11,7 +11,10 @@ Order used by the job:
     standardize                     -> trim, "" -> null, STATE upper, Yes/No -> bool, tags -> array
     validate                        -> (valid rows, quarantined rows with `reason`)
     deduplicate                     -> one row per complaint_id (latest ingestion wins)
-    to_curated                      -> exact contract columns + year/month partitions
+    to_curated                      -> exact contract columns (+ derived year_month and
+                                       processing_lag_days) + year/month partitions
+    monthly_cube                    -> curated rows summed per month, state, issue, type of
+                                       debt and channel (written to aggregates/monthly_cube/)
 """
 
 from __future__ import annotations
@@ -158,15 +161,77 @@ def deduplicate(df: DataFrame) -> DataFrame:
     return df.withColumn("_rn", F.row_number().over(w)).where(F.col("_rn") == 1).drop("_rn")
 
 
+def derived_columns() -> dict[str, Column]:
+    """The two derived contract columns (schema.DERIVED_COLUMNS), built from the dates.
+
+    * year_month: "YYYY-MM" of date_received.
+    * processing_lag_days: days from date_received to date_sent_to_company. This is
+      the CFPB ROUTING lag (how long until the complaint was sent to the company),
+      NOT the time the company took to resolve it. Null when the sent date is null.
+    """
+    return {
+        "year_month": F.date_format("date_received", "yyyy-MM"),
+        "processing_lag_days": F.datediff("date_sent_to_company", "date_received"),
+    }
+
+
 def to_curated(df: DataFrame) -> DataFrame:
     """Exact contract columns and types (processing.schema.CURATED_SCHEMA) + partition columns."""
     types = {f.name: f.dataType for f in CURATED_SCHEMA.fields}
-    out = df.select(*[F.col(c).cast(types[c]).alias(c) for c in CURATED_COLUMNS])
+    derived = derived_columns()
+    out = df.select(*[(derived[c] if c in derived else F.col(c)).cast(types[c]).alias(c)
+                      for c in CURATED_COLUMNS])
     return out.withColumn("year", F.year("date_received")).withColumn("month", F.month("date_received"))
 
 
+# --------------------------------------------------------------------------- monthly cube
+CUBE_PATH = "aggregates/monthly_cube"
+CUBE_DIMENSIONS = ["year_month", "state", "issue", "sub_product", "submitted_via"]
+# company_response value -> count column of the cube. Every complaint lands in exactly
+# one response column: a listed category, resp_other (any other value) or resp_none (null).
+CUBE_RESPONSE_COLUMNS = {
+    "Closed with explanation": "resp_explanation",
+    "Closed with non-monetary relief": "resp_non_monetary_relief",
+    "Closed with monetary relief": "resp_monetary_relief",
+    "Untimely response": "resp_untimely",
+    "In progress": "resp_in_progress",
+}
+CUBE_RESPONSE_OTHER = "resp_other"
+CUBE_RESPONSE_NONE = "resp_none"
+
+
+def _count_if(cond: Column) -> Column:
+    return F.sum(F.when(cond, 1).otherwise(0)).cast("long")
+
+
+def monthly_cube(curated: DataFrame) -> DataFrame:
+    """Dashboard-ready cube: one row per (year_month, state, issue, sub_product, submitted_via).
+
+    Null dimension values stay a group of their own (R4: reported apart, not dropped).
+    Measures (all additive, so any filter can sum them up again):
+        complaints, timely_yes, timely_known (timely not null),
+        one count per response category (CUBE_RESPONSE_COLUMNS + resp_other + resp_none),
+        lag_sum, lag_n (sum and count of processing_lag_days, nulls left out).
+    The sum of `complaints` equals the number of curated rows (checked in the quality report).
+    """
+    response = F.col("company_response")
+    known = list(CUBE_RESPONSE_COLUMNS)
+    measures = [
+        F.count(F.lit(1)).cast("long").alias("complaints"),
+        _count_if(F.col("timely") == F.lit(True)).alias("timely_yes"),
+        _count_if(F.col("timely").isNotNull()).alias("timely_known"),
+        *[_count_if(response == value).alias(name) for value, name in CUBE_RESPONSE_COLUMNS.items()],
+        _count_if(response.isNotNull() & ~response.isin(*known)).alias(CUBE_RESPONSE_OTHER),
+        _count_if(response.isNull()).alias(CUBE_RESPONSE_NONE),
+        F.coalesce(F.sum("processing_lag_days"), F.lit(0)).cast("long").alias("lag_sum"),
+        F.count("processing_lag_days").cast("long").alias("lag_n"),
+    ]
+    return curated.groupBy(*CUBE_DIMENSIONS).agg(*measures)
+
+
 __all__ = [
-    "COMMON_COLUMNS", "PARTITION_COLUMNS", "REASON", "VALIDATION_REASONS", "validation_rules",
-    "add_lineage", "deduplicate", "filter_product", "from_api_pages", "from_raw_csv",
-    "standardize", "to_curated", "validate",
+    "COMMON_COLUMNS", "CUBE_DIMENSIONS", "CUBE_PATH", "CUBE_RESPONSE_COLUMNS", "CUBE_RESPONSE_NONE",
+    "CUBE_RESPONSE_OTHER", "PARTITION_COLUMNS", "REASON", "VALIDATION_REASONS", "validation_rules",
+    "add_lineage", "deduplicate", "derived_columns", "filter_product", "from_api_pages", "from_raw_csv",
+    "monthly_cube", "standardize", "to_curated", "validate",
 ]

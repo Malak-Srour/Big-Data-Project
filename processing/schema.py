@@ -31,6 +31,7 @@ from pyspark.sql.types import (
     ArrayType,
     BooleanType,
     DateType,
+    IntegerType,
     LongType,
     StringType,
     StructField,
@@ -157,15 +158,25 @@ CURATED_SCHEMA = StructType(
         StructField("_source", StringType(), False),
         StructField("_run_id", StringType(), True),
         StructField("_ingested_at", TimestampType(), True),
+        # Derived in transform.to_curated (not in the source):
+        #   year_month          "YYYY-MM" of date_received (monthly charts, the monthly cube)
+        #   processing_lag_days days from date_received to date_sent_to_company = the CFPB
+        #                       ROUTING lag (how fast the complaint reached the company).
+        #                       It is NOT the time the company took to resolve it.
+        #                       Null when date_sent_to_company is null; never negative
+        #                       ("sent before received" rows are quarantined).
+        StructField("year_month", StringType(), False),
+        StructField("processing_lag_days", IntegerType(), True),
     ]
 )
 CURATED_COLUMNS = [f.name for f in CURATED_SCHEMA.fields]
+DERIVED_COLUMNS = ["year_month", "processing_lag_days"]
 PARTITION_COLUMNS = ["year", "month"]
 
 # Columns that hold free text / categories (trimmed, "" -> null).
 STRING_COLUMNS = [
     f.name for f in CURATED_SCHEMA.fields
-    if isinstance(f.dataType, StringType) and not f.name.startswith("_")
+    if isinstance(f.dataType, StringType) and not f.name.startswith("_") and f.name not in DERIVED_COLUMNS
 ]
 
 # 2-letter codes that appear in CFPB data: 50 states, DC, territories,
