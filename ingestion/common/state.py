@@ -20,6 +20,7 @@ import json
 import traceback
 import uuid
 from datetime import date, datetime, timezone
+from typing import Callable
 
 from minio import Minio
 from minio.error import S3Error
@@ -81,6 +82,16 @@ def advance_high_water_mark(client: Minio, new_mark: date, source: str, run_id: 
 
 
 # --------------------------------------------------------------------------- run logs
+def note_high_water_mark(log: "RunLog") -> None:
+    """RunLog hook: record the high-water mark the NEXT run will start from.
+
+    Written on every outcome (new data, nothing new, blocked, failed), so each
+    run log shows the mark that was in force when the run ended.
+    """
+    mark = read_high_water_mark(log.client)
+    log.details["high_water_mark_for_next_run"] = mark.isoformat() if mark else None
+
+
 class RunLog:
     """Context manager that records one run of a pipeline step in ``state/run_logs/``.
 
@@ -88,19 +99,27 @@ class RunLog:
     the error, and the exception is re-raised (the caller still sees the failure).
     """
 
-    def __init__(self, client: Minio, step: str, run_id: str | None = None):
+    def __init__(self, client: Minio, step: str, run_id: str | None = None,
+                 on_exit: Callable[["RunLog"], None] | None = None):
         self.client = client
         self.step = step
         self.run_id = run_id or new_run_id()
         self.details: dict = {}
         self.started_at: datetime | None = None
         self.object_name = f"{RUN_LOG_PREFIX}{step}/{self.run_id}.json"
+        # Called just before the log is written, also after a failure (e.g. note_high_water_mark).
+        self.on_exit = on_exit
 
     def __enter__(self) -> "RunLog":
         self.started_at = utc_now()
         return self
 
     def __exit__(self, exc_type, exc, tb) -> bool:
+        if self.on_exit is not None:
+            try:
+                self.on_exit(self)
+            except Exception as hook_exc:  # noqa: BLE001 - the log itself must still be written
+                self.details["on_exit_error"] = f"{type(hook_exc).__name__}: {hook_exc}"
         finished = utc_now()
         record = {
             "step": self.step,
